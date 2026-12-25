@@ -350,7 +350,7 @@ fn emoji_key(emoji: &Value) -> String {
 }
 
 /// An embed object as the core's link preview (also used by Discord-shaped networks).
-pub fn embed(e: &Value) -> Option<Embed> {
+pub fn embed(e: &Value, names: &impl crate::markdown::Names) -> Option<Embed> {
     let kind = e["type"].as_str().unwrap_or("rich");
     let image = e["image"]["url"].as_str().or_else(|| e["thumbnail"]["url"].as_str());
     let dims = |v: &Value| {
@@ -387,8 +387,13 @@ pub fn embed(e: &Value) -> Option<Embed> {
         }
         description.push_str(&format!("*{footer}*"));
     }
+    // Bots write Discord's Markdown (mentions, custom emoji, times) here as
+    // in messages; link previews' text is plain.
+    if kind == "rich" {
+        description = crate::markdown::to_rich(&description, names);
+    }
     let embed = Embed {
-        title: e["title"].as_str().map(Into::into),
+        title: e["title"].as_str().map(|t| crate::markdown::to_plain(t, names).into()),
         description: Some(description).filter(|d| !d.is_empty()).map(Into::into),
         url: e["url"].as_str().map(Into::into),
         site_name: e["provider"]["name"]
@@ -2326,12 +2331,25 @@ mod tests {
         let s = stickers(&m);
         assert_eq!(s.len(), 2, "Lottie stickers aren't pictures");
         assert!(s[1].0.ends_with("/stickers/2.gif?size=160"));
-        let e = embed(&serde_json::json!({
-            "type": "rich", "title": "Stats", "description": "Today",
-            "fields": [{"name": "Wins", "value": "3"}], "footer": {"text": "bot"}
-        }))
+        let store = Default::default();
+        let names = Names {
+            store: &store,
+            guild: None,
+        };
+        let e = embed(
+            &serde_json::json!({
+                "type": "rich", "title": "Stats", "description": "Today <@5>",
+                "fields": [{"name": "Wins", "value": "3"}], "footer": {"text": "bot"}
+            }),
+            &names,
+        )
         .expect("an embed");
-        assert_eq!(e.description.as_deref(), Some("Today\n\n**Wins**\n3\n\n*bot*"));
+        let description = e.description.expect("a description");
+        assert!(!description.contains("<@5>"), "{description}");
+        assert!(
+            description.contains("**Wins**") && description.contains("*bot*"),
+            "{description}"
+        );
     }
 
     fn account() -> (

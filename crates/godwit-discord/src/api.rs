@@ -30,6 +30,8 @@ fn create_group_body(users: &[String]) -> Value {
 const NET: &str = "discord";
 const WEB_APP: &str = "https://discord.com/app";
 const UNAUTHORIZED: &str = "Discord no longer accepts this sign-in. Sign in again.";
+/// Discord's code for a QR sign-in ticket it won't take.
+const INVALID_REMOTE_AUTH_TICKET: u64 = 20042;
 /// Messages per history page, as the web client asks.
 pub const PAGE: usize = 50;
 /// Discord keeps up to 512 characters of an audit log's reason.
@@ -563,16 +565,22 @@ impl Api {
     }
 
     /// Trades a remote login's ticket for the sign-in, encrypted to the key
-    /// that started it, in base64 (see [`crate::remote_auth`]).
+    /// that started it, in base64 (see [`crate::remote_auth`]). `fingerprint`
+    /// is the code's.
     pub async fn remote_auth_login(
         &self,
         ticket: &str,
+        fingerprint: &str,
         solved: Option<(&crate::captcha::Captcha, &str)>,
     ) -> Result<String> {
         let mut request = with_json(
             self.request(Method::POST, "/users/@me/remote-auth/login"),
             &json!({"ticket": ticket}),
-        );
+        )
+        // As the login page sends them; see discordo's exchangeTicket
+        // (GPL-3.0), https://github.com/ayn2op/discordo, internal/ui/login/qr.
+        // `headers` replaces the usual Referer.
+        .headers(login_page_headers(fingerprint)?);
         if let Some((captcha, solution)) = solved {
             for (name, value) in captcha.headers(solution) {
                 request = request.header(name, value);
@@ -1740,6 +1748,9 @@ pub(crate) fn refusal(status: StatusCode, body: &Value) -> anyhow::Error {
     {
         return anyhow!(required);
     }
+    if status == StatusCode::NOT_FOUND && body["code"] == INVALID_REMOTE_AUTH_TICKET {
+        return anyhow!("Discord rejected the QR sign-in. Try again with a new code.");
+    }
     if body.to_string().contains("ACCOUNT_LOGIN_VERIFICATION_EMAIL") {
         return anyhow!("Discord sent you an email to confirm this sign-in. Confirm it, then try again.");
     }
@@ -1757,6 +1768,17 @@ pub(crate) fn refusal(status: StatusCode, body: &Value) -> anyhow::Error {
 }
 
 use godwit_core::server_settings::ExpressionKind;
+
+/// What a request from the login page carries besides the usual headers.
+fn login_page_headers(fingerprint: &str) -> Result<header::HeaderMap> {
+    let mut headers = header::HeaderMap::new();
+    headers.insert(
+        header::REFERER,
+        header::HeaderValue::from_static("https://discord.com/login"),
+    );
+    headers.insert("x-fingerprint", header::HeaderValue::from_str(fingerprint)?);
+    Ok(headers)
+}
 
 /// `/guilds/{id}/stickers[/{id}]` or `/guilds/{id}/soundboard-sounds[/{id}]`.
 pub(crate) fn expression_path(guild: &str, kind: ExpressionKind, id: Option<&str>) -> String {

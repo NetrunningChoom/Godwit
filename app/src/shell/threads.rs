@@ -253,6 +253,12 @@ impl Shell {
         ui.set_thread_open(true);
     }
 
+    /// The Threads page of the server shown, or Home's.
+    pub fn show_threads(&mut self, ui: &AppWindow) {
+        let server = self.app.state().selected_server.clone();
+        self.act(ui, Action::ShowThreads(server));
+    }
+
     pub fn thread_confirm(&mut self, ui: &AppWindow) {
         let (name, text) = (ui.get_thread_name().to_string(), ui.get_thread_text().to_string());
         ui.set_thread_open(false);

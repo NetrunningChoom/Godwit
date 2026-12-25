@@ -571,7 +571,8 @@ fn message_row(key: &RowKey, images: &mut Images, players: Option<&InlinePlayers
         .copied()
         .chain(videos.iter().flatten())
         .map(|embed| {
-            let thumbnail = embed.style == EmbedStyle::Card && embed.image_thumbnail;
+            // A player's thumbnail is its poster, at full preview size.
+            let thumbnail = embed.style == EmbedStyle::Card && embed.image_thumbnail && embed.player_url.is_none();
             let fit = match embed.style {
                 EmbedStyle::Activity => CAPSULE,
                 _ if thumbnail => THUMBNAIL,
@@ -903,6 +904,18 @@ pub const QUOTE_INSET: f32 = 12.0;
 /// Message text width taken by a code block's padding (timeline.slint).
 pub const CODE_INSET: f32 = 16.0;
 
+/// Shown for a message with nothing Godwit can draw.
+const BLANK: &str = "<Godwit can't display this yet>";
+
+fn is_blank(m: &Message) -> bool {
+    m.text.trim().is_empty()
+        && m.jumbo.is_empty()
+        && m.attachments.is_empty()
+        && m.embeds.is_empty()
+        && m.components.is_none()
+        && m.invites.is_empty()
+}
+
 /// A message's header (its group's author and time, when `header`) and text
 /// blocks (when `text`), laid out at `width` (textlayout.rs): the pieces the
 /// timeline draws, and each layout kept for selecting. The header is kept as
@@ -916,7 +929,9 @@ fn blocks(
     pic: &mut Pic<'_>,
 ) -> (BlockItem, Vec<BlockItem>) {
     use crate::textlayout::{Base, Paragraph, lay_out};
-    let with_text = with_text && !m.text.is_empty();
+    // Something Godwit doesn't read yet would otherwise be an empty row.
+    let blank = is_blank(m);
+    let with_text = with_text && (blank || !m.text.is_empty());
     if !header && !with_text {
         crate::textlayout::forget(&m.id);
         return (BlockItem::default(), Vec::new());
@@ -953,7 +968,9 @@ fn blocks(
         bold: false,
         mono: false,
     };
-    let parts: Vec<(i32, Paragraph, Base, f32)> = if m.markup == Markup::Plain {
+    let parts: Vec<(i32, Paragraph, Base, f32)> = if blank {
+        vec![(0, Paragraph::plain(BLANK, &emoji_url), text(14.0), width)]
+    } else if m.markup == Markup::Plain {
         vec![(0, Paragraph::plain(&m.text, &emoji_url), text(14.0), width)]
     } else {
         let source = if revealed {
@@ -1069,7 +1086,21 @@ pub(super) fn block_item(kind: i32, laid: &crate::textlayout::Laid, pic: &mut Pi
 /// embeds are rich text, shown whole.
 fn embed_description(text: &str, markup: Markup) -> StyledText {
     match markup {
-        Markup::Rich => StyledText::from_markdown(text).unwrap_or_else(|_| StyledText::from_plain_text(text)),
+        // Headings, quotes and code aren't in StyledText's subset: their
+        // text without the blocks, sooner than the Markdown as typed.
+        Markup::Rich => StyledText::from_markdown(text)
+            .or_else(|_| {
+                let flat: Vec<String> = rich::blocks(text)
+                    .into_iter()
+                    .map(|block| match block {
+                        rich::Block::Text(t) | rich::Block::Quote(t) => t,
+                        rich::Block::Heading(_, t) => format!("**{t}**"),
+                        rich::Block::Code { text, .. } => format!("```\n{text}\n```"),
+                    })
+                    .collect();
+                StyledText::from_markdown(&flat.join("\n"))
+            })
+            .unwrap_or_else(|_| StyledText::from_plain_text(text)),
         Markup::Plain if text.chars().count() > 350 => {
             StyledText::from_plain_text(&(text.chars().take(350).collect::<String>() + "…"))
         }

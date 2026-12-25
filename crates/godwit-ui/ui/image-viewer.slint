@@ -99,6 +99,13 @@ export component ImageViewer inherits Rectangle {
                 }
             }
         }
+        // Keeps the controls readable over a white picture.
+        Rectangle {
+            y: 0px;
+            height: 64px;
+            background: Theme.scrim-strong;
+            TouchArea { }
+        }
         HorizontalLayout {
             y: 0px;
             height: 64px;
@@ -134,7 +141,7 @@ export component ImageViewer inherits Rectangle {
             width: 48px;
             height: 48px;
             border-radius: self.width / 2;
-            background: previous-touch.has-hover ? Theme.on-media-hover-soft : Theme.on-media-idle;
+            background: previous-touch.has-hover ? Theme.scrim-control : Theme.scrim-control-idle;
             Text { text: "‹"; color: Theme.on-media; font-size: Theme.text-media-control; horizontal-alignment: center; vertical-alignment: center; }
             previous-touch := TouchArea { mouse-cursor: pointer; clicked => { root.step-image(-1); } }
             accessible-role: button;
@@ -146,7 +153,7 @@ export component ImageViewer inherits Rectangle {
             width: 48px;
             height: 48px;
             border-radius: self.width / 2;
-            background: next-touch.has-hover ? Theme.on-media-hover-soft : Theme.on-media-idle;
+            background: next-touch.has-hover ? Theme.scrim-control : Theme.scrim-control-idle;
             Text { text: "›"; color: Theme.on-media; font-size: Theme.text-media-control; horizontal-alignment: center; vertical-alignment: center; }
             next-touch := TouchArea { mouse-cursor: pointer; clicked => { root.step-image(1); } }
             accessible-role: button;

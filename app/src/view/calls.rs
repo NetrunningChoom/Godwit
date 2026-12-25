@@ -109,7 +109,7 @@ pub enum ActiveTarget {
 }
 
 /// Active now (Discord's column of that name, across every network): calls
-/// with friends in them, then friends doing something ("Playing …"). Each
+/// in our chats and those with friends in them, then friends doing something ("Playing …"). Each
 /// person shows once, merged contacts by our nickname for them.
 pub fn active(state: &AppState, images: &mut Images) -> (Vec<crate::ui::ActiveItem>, Vec<ActiveTarget>) {
     let friends: HashSet<&UserId> = state.friends.iter().map(|p| &p.id).collect();
@@ -130,7 +130,12 @@ pub fn active(state: &AppState, images: &mut Images) -> (Vec<crate::ui::ActiveIt
         .iter()
         .filter_map(|(room, members)| {
             let room = state.room(room)?;
-            let theirs: Vec<_> = members.iter().filter(|m| friends.contains(&m.user)).collect();
+            let mut theirs: Vec<_> = members.iter().filter(|m| friends.contains(&m.user)).collect();
+            // A chat's call is ours to join whoever is in it (and some
+            // networks have no friends list); a server's channels need a friend.
+            if theirs.is_empty() && !matches!(room.kind, RoomKind::Channel { .. }) {
+                theirs = members.iter().filter(|m| !me(&m.user)).collect();
+            }
             (!theirs.is_empty()).then_some((room, theirs, members.len()))
         })
         .collect();

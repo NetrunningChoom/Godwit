@@ -520,7 +520,9 @@ impl StoatAccount {
                     videos: Vec::new(),
                     watching: std::collections::HashSet::new(),
                 });
+                let auth = self.moved_call.take().filter(|(to, _)| *to == channel).map(|(_, auth)| auth);
                 self.net.send(Cmd::Voice(VoiceCommand::JoinVoice {
+                    auth,
                     generation,
                     channel,
                     settings: Box::new(self.voice_settings.clone()),

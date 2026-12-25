@@ -84,6 +84,10 @@ impl<E> Events<E> {
     pub fn new(tx: mpsc::Sender<E>, wake: Waker) -> Self {
         Self { tx, wake }
     }
+    /// What wakes the app, for work that changes what it shows without an event.
+    pub fn waker(&self) -> Waker {
+        self.wake.clone()
+    }
     pub fn send(&self, event: E) {
         if self.tx.send(event).is_ok() {
             (self.wake)();

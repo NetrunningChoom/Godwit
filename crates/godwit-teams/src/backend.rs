@@ -14,6 +14,7 @@ use tokio::sync::mpsc as tmpsc;
 
 use crate::api::{self, Api};
 use crate::auth::{self, Reauth};
+use crate::calls;
 use crate::session::Saved;
 use crate::trouter;
 
@@ -81,6 +82,12 @@ pub enum Cmd {
     /// Use a kept sign-in.
     UseSession(Saved),
     Request(Request),
+    /// Join a chat's call, leaving any other; `call` marks its events.
+    Call {
+        call: u64,
+        join: Box<calls::Join>,
+    },
+    CallCmd(calls::CallCmd),
     /// Forget the sign-in and stop.
     Logout,
 }
@@ -148,6 +155,10 @@ pub enum Ev {
         signed_out: bool,
     },
     Answer(Answer),
+    Call {
+        call: u64,
+        event: calls::CallEvent,
+    },
     LoggedOut,
 }
 
@@ -172,7 +183,7 @@ fn reauth(e: &anyhow::Error) -> bool {
 }
 
 /// A random UUID (version 4) for the push endpoint.
-fn uuid() -> String {
+pub(crate) fn uuid() -> String {
     let mut b: [u8; 16] = rand::random();
     b[6] = (b[6] & 0x0f) | 0x40;
     b[8] = (b[8] & 0x3f) | 0x80;
@@ -196,6 +207,8 @@ struct State {
     tasks: Vec<tokio::task::JoinHandle<()>>,
     requests: tokio::task::JoinSet<()>,
     pending: std::collections::VecDeque<Request>,
+    /// The call under way (or just left, and still saying goodbye).
+    call: Option<tmpsc::UnboundedSender<calls::CallCmd>>,
 }
 
 impl State {
@@ -209,9 +222,35 @@ impl State {
         }
     }
 
+    fn leave_call(&mut self) {
+        if let Some(call) = self.call.take() {
+            let _ = call.send(calls::CallCmd::Leave);
+        }
+    }
+
+    fn join_call(&mut self, call: u64, join: calls::Join, out: &Out) {
+        self.leave_call();
+        let Some(api) = self.api.clone() else {
+            let event = calls::CallEvent::Ended(Some("Teams isn't connected yet.".into()));
+            return out.send(Ev::Call { call, event });
+        };
+        let (cmds, rx) = tmpsc::unbounded_channel();
+        self.call = Some(cmds);
+        let (events, repaint) = (out.clone(), out.waker());
+        // Not among `tasks`: it ends itself, so that leaving is still said.
+        tokio::spawn(calls::run(
+            api,
+            join,
+            rx,
+            move |event| events.send(Ev::Call { call, event }),
+            repaint,
+        ));
+    }
+
     fn stop(&mut self) {
         self.requests.abort_all();
         self.pending.clear();
+        self.leave_call();
         if let Some(t) = self.signing.take() {
             t.abort();
         }
@@ -282,6 +321,12 @@ async fn run(mut cmds: tmpsc::UnboundedReceiver<Cmd>, out: Out) {
                         }));
                     }
                     Cmd::Request(request) => st.request(request, &out),
+                    Cmd::Call { call, join } => st.join_call(call, *join, &out),
+                    Cmd::CallCmd(cmd) => {
+                        if let Some(call) = &st.call {
+                            let _ = call.send(cmd);
+                        }
+                    }
                     Cmd::Logout => {
                         if let Some(t) = st.signing.take() {
                             t.abort();
@@ -370,6 +415,14 @@ async fn load_presence(api: &Api, http: &reqwest::Client, saved: &Saved) {
     }
 }
 
+/// The calling services' token; without it, calls say why they can't start.
+async fn load_calling(api: &Api, http: &reqwest::Client, saved: &Saved) {
+    match auth::refresh(http, &saved.tenant, &saved.refresh_token, auth::CALLING_SCOPE).await {
+        Ok(g) => api.set_tokens(|t| t.calling = Some(g.access_token)),
+        Err(e) => eprintln!("note: Teams calls unavailable ({})", text(&e)),
+    }
+}
+
 /// The aggregator's token, then the teams; failures here don't end the session.
 async fn load_teams(api: &Api, http: &reqwest::Client, saved: &Saved, out: &Out) {
     match auth::refresh(http, &saved.tenant, &saved.refresh_token, auth::CSA_SCOPE).await {
@@ -439,6 +492,7 @@ async fn start(mut saved: Saved, out: Out, ready: tmpsc::UnboundedSender<Started
     });
     // Before Ready: the account asks for statuses as soon as it's ready.
     load_presence(&api, &http, &saved).await;
+    load_calling(&api, &http, &saved).await;
     if let Err(e) = api.register_presence().await {
         out.send(Ev::Answer(Answer::Done {
             what: "registering presence",
@@ -467,6 +521,7 @@ async fn start(mut saved: Saved, out: Out, ready: tmpsc::UnboundedSender<Started
                                 t.skype = s.token.clone();
                             });
                             load_presence(&api, &http, &saved).await;
+                            load_calling(&api, &http, &saved).await;
                             lifetime = g.expires_in.min(s.expires_in);
                             break;
                         }

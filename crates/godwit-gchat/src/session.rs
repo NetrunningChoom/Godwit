@@ -25,6 +25,12 @@ pub const KEPT: &[&str] = &[
     "__Secure-3PAPISID",
     "COMPASS",
     "OSID",
+    // Renewed while the session is used (see `cookies`).
+    "__Secure-1PSIDTS",
+    "__Secure-3PSIDTS",
+    "SIDCC",
+    "__Secure-1PSIDCC",
+    "__Secure-3PSIDCC",
 ];
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -62,7 +68,7 @@ impl Saved {
 }
 
 /// A value that can go in a `Cookie` header as it is.
-fn valid_value(value: &str) -> bool {
+pub(crate) fn valid_value(value: &str) -> bool {
     value
         .bytes()
         .all(|b| b.is_ascii_graphic() && !matches!(b, b';' | b',' | b'"' | b'\\'))

@@ -63,6 +63,7 @@ impl TeamsAccount {
             return;
         };
         let (id, _) = split_thread(raw);
+        self.note_call(&id, &v["lastMessage"]);
         // System conversations (`48:notes`, `48:calllogs`, …) aren't chats.
         if id.starts_with("48:") {
             return;
@@ -130,6 +131,7 @@ impl TeamsAccount {
                 hidden: hidden_until > 0 && last_ms <= hidden_until,
                 parent: old.parent,
                 participating: old.participating,
+                meeting: old.meeting,
             },
         );
     }
@@ -169,8 +171,29 @@ impl TeamsAccount {
         }
         self.teams = teams;
         let mut seen = Vec::new();
+        let mut added = 0;
         for c in v["chats"].as_array().into_iter().flatten() {
             let Some(id) = c["id"].as_str() else { continue };
+            // The recent conversations are one page; a chat beyond it (a
+            // meeting's, a quiet group) is only here.
+            if id.starts_with("19:") && c["isConversationDeleted"] != true && !self.conversations.contains_key(id) {
+                let last = &c["lastMessage"];
+                self.conversations.insert(
+                    id.to_owned(),
+                    Conversation {
+                        id: id.to_owned(),
+                        topic: c["title"].as_str().unwrap_or_default().to_owned(),
+                        last_ms: iso_ms(&last["originalArrivalTime"])
+                            .or_else(|| iso_ms(&last["composeTime"]))
+                            .or_else(|| iso_ms(&c["createdAt"]))
+                            .unwrap_or(0),
+                        hidden: c["hidden"] == true,
+                        ..Conversation::default()
+                    },
+                );
+                added += 1;
+            }
+            self.note_call(id, &c["lastMessage"]);
             let members: Vec<String> = c["members"]
                 .as_array()
                 .into_iter()
@@ -187,6 +210,13 @@ impl TeamsAccount {
             let one_on_one = c["isOneOnOne"] == true;
             let other = if one_on_one { self.other(id, &members) } else { None };
             if let Some(conv) = self.conversations.get_mut(id) {
+                let info = &c["meetingInformation"];
+                if let (Some(tenant), Some(organiser)) = (info["tenantId"].as_str(), info["organizerId"].as_str())
+                    && !tenant.is_empty()
+                    && !organiser.is_empty()
+                {
+                    conv.meeting = Some((tenant.to_owned(), organiser.to_owned()));
+                }
                 if let Some(title) = c["title"].as_str().filter(|t| !t.is_empty()) {
                     conv.topic = title.to_owned();
                 }
@@ -197,6 +227,10 @@ impl TeamsAccount {
             }
             seen.extend(members);
         }
+        eprintln!(
+            "note: Teams lists {} chats, {added} of them beyond the recent ones",
+            v["chats"].as_array().map_or(0, Vec::len)
+        );
         self.want_names(&seen);
     }
 
@@ -269,6 +303,8 @@ impl TeamsAccount {
                 attachments: matches!(&c.kind, Kind::Direct(_)),
                 threads: matches!(c.kind, Kind::Channel(_)) && c.parent.is_none(),
                 max_upload: godwit_core::media::MAX_UPLOAD,
+                voice: has_calls(c),
+                voice_unavailable: !has_calls(c),
                 ..Capabilities::of(Network::Teams)
             },
             // Teams chats aren't end-to-end encrypted (only some 1:1 calls can be).
@@ -399,6 +435,7 @@ impl TeamsAccount {
         // Only what changed, and rooms that went (left, or removed from).
         let now = self.all_rooms();
         self.room_sync.sync(now, out);
+        out.append(&mut self.call_news);
         if let Some(account) = self.account.clone() {
             out.push(Event::ServersChanged {
                 account,

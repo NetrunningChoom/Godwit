@@ -914,7 +914,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 Screen::Main
             }),
         ),
-        // Discord's QR sign-in, after someone scanned the code.
+        // Discord's sign-in form.
         Scene::new(
             "discord-login",
             Box::new(|_, ui, _, _| {
@@ -923,19 +923,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     .position(|n| *n == Network::Discord)
                     .and_then(|i| i32::try_from(i).ok());
                 ui.set_login_network(discord.unwrap_or(-1));
-                if let Some(qr) = godwit::qr::image("https://discord.com/ra/0123456789abcdefABCDEF0123456789abcdefABCD")
-                {
-                    ui.set_login_qr(qr);
-                    ui.set_login_has_qr(true);
-                }
-                ui.set_login_qr_scanned(true);
-                ui.set_login_mfa_hint(
-                    format!(
-                        "Scanned by {}. Confirm the sign-in on your phone.",
-                        filler(91, 1).to_lowercase()
-                    )
-                    .into(),
-                );
                 Screen::Login
             }),
         ),

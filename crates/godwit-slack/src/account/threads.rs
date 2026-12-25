@@ -54,27 +54,34 @@ impl SlackAccount {
         let account = self.account.clone()?;
         let mut capabilities = Capabilities::of(Network::Slack);
         capabilities.threads = false;
+        // A DM's thread lives in Home with its DM, not in the workspace.
+        let kind = ws.conversations.get(channel).map(|c| &c.kind);
+        let direct = matches!(kind, Some(Kind::Direct(_) | Kind::Group));
+        if direct {
+            capabilities.leave = false;
+            capabilities.close = false;
+            capabilities.add_group_member = false;
+        }
         Some(Room {
             notify: Default::default(),
             id: RoomId::new(account.clone(), format!("{team}:{channel}:{ts}").as_str()),
-            name: if t.subscribed {
+            name: if t.subscribed || direct {
                 let label = self
                     .room(team, channel)
                     .map_or_else(|| channel.to_owned(), |r| r.name.to_string());
-                let prefix = if ws.conversations.get(channel).is_some_and(|c| c.kind == Kind::Channel) {
-                    "#"
-                } else {
-                    ""
-                };
+                let prefix = if kind == Some(&Kind::Channel) { "#" } else { "" };
                 format!("{prefix}{label} · {}", t.name).into()
             } else {
                 t.name.as_str().into()
             },
-            // Every thread lives in its workspace (its Threads page and
-            // section), DM threads too: as a Direct room it would open in
-            // Home as a chat with the partner. Its name carries the partner.
-            kind: RoomKind::Channel {
-                server: ServerId::new(account, team),
+            // Not `Direct` for a DM's: that's the chat with the partner itself.
+            // `parent` keeps it out of Home's list of chats.
+            kind: if direct {
+                RoomKind::Group
+            } else {
+                RoomKind::Channel {
+                    server: ServerId::new(account, team),
+                }
             },
             icon_url: None,
             capabilities,

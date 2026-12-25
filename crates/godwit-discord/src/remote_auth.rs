@@ -6,9 +6,10 @@
 //! login page of its web client does (ported from Yapfast's `remote_auth.rs`):
 //!
 //! 1. Make a 2048-bit RSA key and send its public half.
-//! 2. Discord sends a nonce encrypted to it; answer with its SHA-256, which
-//!    proves we hold the key.
-//! 3. Discord sends a fingerprint: the code is `https://discord.com/ra/{fingerprint}`.
+//! 2. Discord sends a nonce encrypted to it; answer with the decrypted nonce,
+//!    which proves we hold the key.
+//! 3. Discord sends a fingerprint, the SHA-256 of our public key: the code is
+//!    `https://discord.com/ra/{fingerprint}`.
 //! 4. Scanning it sends who scanned (encrypted); the phone asks them to confirm.
 //! 5. Confirming sends a ticket, which `POST /users/@me/remote-auth/login`
 //!    trades for the sign-in, encrypted to the key again.
@@ -16,6 +17,9 @@
 //! The gateway closes the connection about two minutes after the code
 //! shows; a new code needs a new connection. The key lives only in memory
 //! for one attempt.
+//!
+//! The handshake follows <https://docs.discord.food/remote-authentication/desktop>,
+//! which is newer than Yapfast's on the nonce (it sends a hash of it).
 
 use std::time::Duration;
 
@@ -122,13 +126,16 @@ pub async fn link(mut step: impl FnMut(Step)) -> Result<String> {
             }
             "nonce_proof" => {
                 let nonce = decrypt(&key, &message["encrypted_nonce"])?;
-                let proof = URL_SAFE_NO_PAD.encode(Sha256::digest(&nonce));
-                socket.send(text(json!({"op": "nonce_proof", "proof": proof}))).await?;
+                socket.send(text(nonce_proof(&nonce))).await?;
             }
             "pending_remote_init" => {
                 let fingerprint = message["fingerprint"]
                     .as_str()
                     .context("Discord's login service sent no code")?;
+                // A code for someone else's key would sign them in, not us.
+                if fingerprint != fingerprint_of(public.as_bytes()) {
+                    bail!("Discord's login service sent a code Godwit can't trust. Try again.");
+                }
                 step(Step::Code(format!("https://discord.com/ra/{fingerprint}")));
             }
             "pending_ticket" => {
@@ -139,7 +146,8 @@ pub async fn link(mut step: impl FnMut(Step)) -> Result<String> {
                 let ticket = message["ticket"]
                     .as_str()
                     .context("Discord's login service sent no ticket")?;
-                let encrypted = trade(&api, ticket, &mut socket, &mut heartbeat, &mut step).await;
+                let fingerprint = fingerprint_of(public.as_bytes());
+                let encrypted = trade(&api, ticket, &fingerprint, &mut socket, &mut heartbeat, &mut step).await;
                 let _ = socket.close(None).await;
                 return login(&key, &Value::String(encrypted?));
             }
@@ -162,6 +170,7 @@ type Socket = tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStre
 async fn trade(
     api: &Api,
     ticket: &str,
+    fingerprint: &str,
     socket: &mut Socket,
     heartbeat: &mut tokio::time::Interval,
     step: &mut impl FnMut(Step),
@@ -170,7 +179,7 @@ async fn trade(
     let mut solved: Option<(Captcha, String)> = None;
     for shown in 0..=captcha::TRIES {
         let answer = api
-            .remote_auth_login(ticket, solved.as_ref().map(|(c, s)| (c, s.as_str())))
+            .remote_auth_login(ticket, fingerprint, solved.as_ref().map(|(c, s)| (c, s.as_str())))
             .await;
         let error = match answer {
             Ok(encrypted) => return Ok(encrypted),
@@ -204,6 +213,16 @@ fn text(value: Value) -> Message {
     Message::Text(value.to_string().into())
 }
 
+/// The answer to Discord's nonce: the nonce itself, decrypted.
+fn nonce_proof(nonce: &[u8]) -> Value {
+    json!({"op": "nonce_proof", "nonce": URL_SAFE_NO_PAD.encode(nonce)})
+}
+
+/// The fingerprint of a public key (its DER form), as the code carries it.
+fn fingerprint_of(public: &[u8]) -> String {
+    URL_SAFE_NO_PAD.encode(Sha256::digest(public))
+}
+
 /// Something Discord encrypted to the key, from base64.
 fn decrypt(key: &RsaPrivateKey, encrypted: &Value) -> Result<Vec<u8>> {
     let encrypted = STANDARD
@@ -234,6 +253,12 @@ fn scanned(payload: &str) -> Step {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn answers_the_nonce_and_knows_its_fingerprint() {
+        assert_eq!(nonce_proof(&[251, 255]), json!({"op": "nonce_proof", "nonce": "-_8"}));
+        assert_eq!(fingerprint_of(b"abc"), "ungWv48Bz-pBQUDeXa4iI7ADYaOWF3qctBD_YfIAFa0");
+    }
 
     #[test]
     fn reads_who_scanned() {

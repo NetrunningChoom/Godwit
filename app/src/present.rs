@@ -902,22 +902,27 @@ impl Presenter {
             view::sync(&self.server_event_items, Vec::new());
             ui.set_server_events_error("".into());
         }
-        ui.set_can_show_threads(
-            state
-                .selected_server
-                .as_ref()
-                .is_some_and(|s| s.account.network.thread_style() == godwit_core::network::ThreadStyle::Panel),
-        );
+        let panel = |id: &godwit_core::ids::ServerId| {
+            id.account.network.thread_style() == godwit_core::network::ThreadStyle::Panel
+        };
+        ui.set_can_show_threads(state.selected_server.as_ref().is_some_and(panel));
+        ui.set_home_threads(state.selected_server.is_none() && state.servers.iter().any(|s| panel(&s.id)));
         if state.showing_threads {
-            let mut rooms: Vec<_> = state
-                .selected_server
-                .as_ref()
-                .and_then(|id| state.server(id))
-                .into_iter()
-                .flat_map(|server| server.categories.iter().filter(|c| &*c.title == "Threads"))
-                .flat_map(|category| category.rooms.iter())
-                .filter_map(|id| state.room(id))
-                .collect();
+            let mut rooms: Vec<_> = match state.selected_server.as_ref() {
+                Some(id) => state
+                    .server(id)
+                    .into_iter()
+                    .flat_map(|server| server.categories.iter().filter(|c| &*c.title == "Threads"))
+                    .flat_map(|category| category.rooms.iter())
+                    .filter_map(|id| state.room(id))
+                    .collect(),
+                // Home: the threads of DMs and group DMs.
+                None => state
+                    .rooms
+                    .iter()
+                    .filter(|r| r.parent.is_some() && matches!(r.kind, RoomKind::Group))
+                    .collect(),
+            };
             rooms.sort_by(|a, b| {
                 b.last_activity
                     .cmp(&a.last_activity)
@@ -925,18 +930,26 @@ impl Presenter {
             });
             let rows = rooms
                 .iter()
-                .map(|room| crate::ui::ThreadItem {
-                    name: room.name.as_ref().into(),
-                    name_runs: view::label_runs(&room.name, images),
-                    preview_runs: view::label_runs(room.status.as_deref().unwrap_or_default(), images),
-                    context: room
+                .map(|room| {
+                    let parent = room
                         .parent
                         .as_ref()
                         .and_then(|raw| state.room(&RoomId::new(room.id.account.clone(), raw.as_ref())))
-                        .map_or_else(|| SharedString::from("Thread"), |parent| parent.name.as_ref().into()),
-                    preview: room.status.as_deref().unwrap_or_default().into(),
-                    when: view::last_talked(room.last_activity).into(),
-                    unread: room.unread,
+                        .map(|parent| parent.name.clone());
+                    // The row's first line names the chat already.
+                    let name = parent
+                        .as_deref()
+                        .and_then(|p| room.name.trim_start_matches('#').strip_prefix(p)?.strip_prefix(" · "))
+                        .unwrap_or(&room.name);
+                    crate::ui::ThreadItem {
+                        name: name.into(),
+                        name_runs: view::label_runs(name, images),
+                        preview_runs: view::label_runs(room.status.as_deref().unwrap_or_default(), images),
+                        context: parent.as_deref().unwrap_or("Thread").into(),
+                        preview: room.status.as_deref().unwrap_or_default().into(),
+                        when: view::last_talked(room.last_activity).into(),
+                        unread: room.unread,
+                    }
                 })
                 .collect();
             self.thread_rows = rooms.iter().map(|r| r.id.clone()).collect();
@@ -1195,12 +1208,17 @@ impl Presenter {
         ui.set_can_pin(room.capabilities.pin_messages);
         ui.set_can_report(room.capabilities.report);
         ui.set_can_call(room.capabilities.voice);
-        ui.set_call_unavailable(if room.capabilities.voice_unavailable {
+        let in_call = state.voice.get(&room.id).map_or(0, Vec::len);
+        ui.set_call_people(i32::try_from(in_call).unwrap_or(i32::MAX));
+        ui.set_call_unavailable(if room.capabilities.voice_unavailable && in_call > 0 {
+            "A call is on; Godwit can't join it yet".into()
+        } else if room.capabilities.voice_unavailable {
             "Calls don't work in Godwit yet".into()
         } else {
             Default::default()
         });
-        let has_members = matches!(room.kind, RoomKind::Channel { .. } | RoomKind::Group);
+        let has_members = matches!(room.kind, RoomKind::Channel { .. })
+            || (matches!(room.kind, RoomKind::Group) && room.parent.is_none());
         ui.set_has_members(has_members);
         ui.set_members_shown(state.show_members);
         if ui.get_member_query().as_str() != state.member_filter {

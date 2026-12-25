@@ -111,7 +111,12 @@ impl TeamsAccount {
                 )
             }
             k if k.starts_with("Event/Call") => {
-                let text = "A call happened in Teams".to_owned();
+                let text = if content.contains("<ended") {
+                    "A call ended"
+                } else {
+                    "A call started"
+                }
+                .to_owned();
                 (
                     true,
                     html::Converted {
@@ -244,6 +249,8 @@ impl TeamsAccount {
             people.retain(|(p, _)| *p != author);
             out.extend(self.typing_event(&conversation));
         }
+        self.note_call(&conversation, m);
+        out.append(&mut self.call_news);
         let client_id = m["clientmessageid"].as_str().unwrap_or_default().to_owned();
         let root = root.or_else(|| {
             m["rootMessageId"]

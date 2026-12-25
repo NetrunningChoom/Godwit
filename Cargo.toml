@@ -174,3 +174,5 @@ steam-vent = { path = "vendor/steam-vent" }
 # Up/Down cursor movement between lines in multi-line text: see
 # vendor/i-slint-core/GODWIT.md. Redo it when upgrading Slint.
 i-slint-core = { path = "vendor/i-slint-core" }
+# Wayland buffers are marked empty after a resize: see vendor/softbuffer/GODWIT.md.
+softbuffer = { path = "vendor/softbuffer" }

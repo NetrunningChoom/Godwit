@@ -1,0 +1,10 @@
+[package]
+name = "teams-sdp"
+description = "Translation between Teams' call descriptions and WebRTC's, from rusty-teams (see GODWIT.md)."
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[lib]
+doctest = false

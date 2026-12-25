@@ -90,11 +90,11 @@ export component Login inherits Rectangle {
     property <string> email;
     // Steam signs in with a QR code first, its account name and password second.
     property <bool> steam: root.network >= 0 && root.networks[root.network].key == "steam";
-    // Discord offers QR and password sign-in on the same form.
+    // Discord's QR sign-in is hidden while it's broken (docs/discord.md).
     property <bool> discord: root.network >= 0 && root.networks[root.network].key == "discord";
     // Teams signs in with a code entered on Microsoft's own page.
     property <bool> teams: root.network >= 0 && root.networks[root.network].key == "teams";
-    property <bool> qr-login: root.steam || root.discord;
+    property <bool> qr-login: root.steam;
     // Networks without a password form here.
     // Slack and Google Chat sign in on their own pages, in their own windows.
     property <bool> slack: root.network >= 0 && root.networks[root.network].key == "slack";
@@ -177,7 +177,7 @@ export component Login inherits Rectangle {
                     Text {
                         text: root.mfa ? (root.mfa-hint != "" ? root.mfa-hint : "Enter the code from your authenticator app, or a recovery code.")
                                        : root.steam ? "Scan the code with the Steam mobile app (Steam Guard → scan a QR code). Godwit never sees your password this way."
-                                       : root.discord ? "Scan the code with the Discord mobile app, or sign in below with your email or phone and password."
+                                       : root.discord ? "Use your Discord email or phone number and password."
                                        : root.teams ? "Open Microsoft's sign-in page in your browser, enter the code below, and sign in there with your work or school account. Godwit never sees your password."
                                        : root.slack ? "Slack's sign-in page opened in a window of its own. Sign in there (any workspace; single sign-on works too): Godwit continues by itself once Slack has opened, and brings in every workspace you signed in to. Godwit never sees your password."
                                        : root.gchat ? "Google's sign-in page opened in a window of its own. Sign in there with your Google account (Workspace single sign-on works too): Godwit continues by itself once Google Chat has opened. Godwit never sees your password."
@@ -248,7 +248,8 @@ export component Login inherits Rectangle {
                         }
                         Text { text: "Godwit signs in by itself once you're done there."; color: Theme.on-surface-variant; wrap: word-wrap; }
                     }
-                    if root.qr-login && !root.mfa && root.qr-scanned: Text {
+                    // Discord: where its captcha is, when it asks for one.
+                    if (root.qr-login || root.discord) && !root.mfa && root.qr-scanned: Text {
                         text: root.discord && root.mfa-hint != "" ? root.mfa-hint : "Scanned. Approve the sign-in in the app.";
                         color: Theme.primary;
                         horizontal-alignment: center;
@@ -307,7 +308,7 @@ export component Login inherits Rectangle {
                     }
                     // Valve doesn't offer chat to other apps, nor explicitly allow them:
                     // said calmly, before signing in (docs/design.md, the risk shown).
-                    // Said before the code is scanned (docs/design.md: the risk, shown calmly).
+                    // Said before signing in (docs/design.md: the risk, shown calmly).
                     if root.discord: Warning {
                         text: "Godwit isn't an official Discord client and isn't affiliated with Discord. Discord's terms don't allow other clients on personal accounts, so your account could be limited or closed. Godwit never automates anything and offers no Nitro features. Use it entirely at your own risk.";
                     }

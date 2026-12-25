@@ -182,3 +182,46 @@ fn ctrl_shortcuts_work_on_cyrillic_and_thai_layouts() -> Result<(), Box<dyn std:
     }
     Ok(())
 }
+
+#[test]
+fn suggestions_leave_the_keyboard_in_the_composer() -> Result<(), Box<dyn std::error::Error>> {
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(Offscreen(window.clone())))?;
+    let ui = AppWindow::new()?;
+    ui.set_screen(Screen::Main);
+    ui.set_has_room(true);
+    ui.set_can_send(true);
+    let picked = Rc::new(std::cell::RefCell::new(Vec::<i32>::new()));
+    let seen = picked.clone();
+    ui.on_autocomplete_picked(move |row| seen.borrow_mut().push(row));
+    ui.show()?;
+    window.set_size(PhysicalSize::new(800, 600));
+    let mut pixels = vec![Rgb8Pixel::default(); 800 * 600];
+    let mut draw = || {
+        slint::platform::update_timers_and_animations();
+        window.request_redraw();
+        window.draw_if_needed(|r| {
+            r.render(&mut pixels, 800);
+        });
+    };
+    draw();
+    let position = LogicalPosition::new(450.0, 551.0);
+    let button = PointerEventButton::Left;
+    window.dispatch_event(WindowEvent::PointerPressed { position, button });
+    window.dispatch_event(WindowEvent::PointerReleased { position, button });
+    draw();
+    key(&window, "@".into());
+    let rows: Vec<_> = (0..20).map(|_| godwit::ui::AutocompleteItem::default()).collect();
+    ui.set_autocomplete_rows(slint::ModelRc::new(slint::VecModel::from(rows)));
+    draw();
+    key(&window, "a".into());
+    draw();
+    assert_eq!(ui.get_draft(), "@a", "typing goes on with the list open");
+    key(&window, Key::DownArrow.into());
+    key(&window, Key::DownArrow.into());
+    key(&window, Key::UpArrow.into());
+    key(&window, Key::Tab.into());
+    key(&window, Key::Escape.into());
+    assert_eq!(*picked.borrow(), [1, -2]);
+    Ok(())
+}

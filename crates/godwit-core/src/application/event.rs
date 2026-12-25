@@ -416,6 +416,17 @@ pub enum Event {
         room: RoomId,
         active: bool,
     },
+    /// Our call in `room` lost its connection and is making it again;
+    /// `CallConnected` follows.
+    CallReconnecting {
+        room: RoomId,
+    },
+    /// The network moved our call from `from` to `to` (someone allowed to
+    /// move members did). The call follows, unless we're in another by now.
+    CallMoved {
+        from: RoomId,
+        to: RoomId,
+    },
     /// Our call in `room` ended; `reason` if it wasn't us leaving.
     CallEnded {
         room: RoomId,

@@ -46,5 +46,9 @@ windows = { version = "0.61", features = [
 # #[implement] (the loopback's completion handler) names it directly.
 windows-core = "0.61"
 
+[dev-dependencies]
+teams-sdp = { path = "../../vendor/teams-sdp" }
+tokio = { workspace = true, features = ["macros", "rt"] }
+
 [lints]
 workspace = true

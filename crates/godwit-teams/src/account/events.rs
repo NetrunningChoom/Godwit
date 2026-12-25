@@ -201,6 +201,7 @@ impl TeamsAccount {
                 }
             }
             Ev::Answer(answer) => self.answer(answer, out),
+            Ev::Call { call, event } => self.call_event(call, event, out),
             Ev::LoggedOut => {
                 if let Some(media) = &self.media {
                     media.clear();

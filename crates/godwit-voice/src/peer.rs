@@ -15,19 +15,58 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use anyhow::{Context as _, Result, anyhow};
+use livekit::webrtc::MediaType;
 use livekit::webrtc::audio_source::AudioSourceOptions;
 use livekit::webrtc::audio_source::native::NativeAudioSource;
 use livekit::webrtc::audio_track::RtcAudioTrack;
 use livekit::webrtc::media_stream_track::MediaStreamTrack;
 use livekit::webrtc::peer_connection::{IceConnectionState, OfferOptions, PeerConnection};
+use livekit::webrtc::peer_connection_factory::PeerConnectionFactory;
 use livekit::webrtc::peer_connection_factory::native::PeerConnectionFactoryExt;
-use livekit::webrtc::peer_connection_factory::{PeerConnectionFactory, RtcConfiguration};
+pub use livekit::webrtc::peer_connection_factory::{IceServer, RtcConfiguration};
+use livekit::webrtc::rtp_transceiver::{RtpTransceiverDirection, RtpTransceiverInit};
 use livekit::webrtc::session_description::{SdpType, SessionDescription};
+pub use livekit::webrtc::video_track::RtcVideoTrack;
 use tokio::sync::mpsc;
 
 use super::call::{Chain, Devices, LOCAL, Loudness, Mic, Mixer, Output, VoiceSettings, play_rtc, start_engine};
 use super::dsp::SAMPLE_RATE;
 use crate::sync::lock;
+
+/// Video m-sections as Teams' media server expects them (rusty-teams, MIT,
+/// `video_layout.rs::add_video_lines`:
+/// https://github.com/danieldaeschle/rusty-teams): a camera line, `slots`
+/// receive lines and a screen share line. We send nothing on them.
+fn video_lines(factory: &PeerConnectionFactory, pc: &PeerConnection, slots: usize) -> Result<()> {
+    let codecs: Vec<_> = factory
+        .get_rtp_receiver_capabilities(MediaType::Video)
+        .codecs
+        .into_iter()
+        .filter(|c| ["video/h264", "video/rtx"].contains(&c.mime_type.to_ascii_lowercase().as_str()))
+        .collect();
+    let line = |direction| -> Result<()> {
+        let init = RtpTransceiverInit {
+            direction,
+            stream_ids: Vec::new(),
+            send_encodings: Vec::new(),
+        };
+        let transceiver = pc
+            .add_transceiver_for_media(MediaType::Video, init)
+            .map_err(|e| anyhow!("adding video: {e:?}"))?;
+        // Without H.264 here, keep libwebrtc's own list.
+        if codecs.iter().any(|c| c.mime_type.eq_ignore_ascii_case("video/h264")) {
+            transceiver
+                .set_codec_preferences(codecs.clone())
+                .map_err(|e| anyhow!("choosing video codecs: {e:?}"))?;
+        }
+        Ok(())
+    };
+    line(RtpTransceiverDirection::SendRecv)?;
+    for _ in 0..slots {
+        line(RtpTransceiverDirection::RecvOnly)?;
+    }
+    line(RtpTransceiverDirection::SendRecv)
+}
 
 /// What the peer connection reports.
 pub enum PeerEvent {
@@ -41,6 +80,8 @@ pub enum PeerEvent {
         streams: Vec<String>,
         mid: Option<String>,
     },
+    /// A remote video track, on m-section `mid`.
+    Video { track: RtcVideoTrack, mid: String },
 }
 
 pub struct Peer {
@@ -62,10 +103,19 @@ impl Peer {
     /// Opens the speakers and microphone and an audio peer connection
     /// (send and receive). Call inside a tokio runtime.
     pub fn new(settings: &VoiceSettings, events: mpsc::UnboundedSender<PeerEvent>) -> Result<Self> {
-        let factory = PeerConnectionFactory::default();
         // Steam's voice servers are ICE-lite with public addresses: no STUN/TURN.
+        Self::with_config(settings, events, RtcConfiguration::default())
+    }
+
+    /// [`Self::new`] with its own relays.
+    pub fn with_config(
+        settings: &VoiceSettings,
+        events: mpsc::UnboundedSender<PeerEvent>,
+        config: RtcConfiguration,
+    ) -> Result<Self> {
+        let factory = PeerConnectionFactory::default();
         let pc = factory
-            .create_peer_connection(RtcConfiguration::default())
+            .create_peer_connection(config)
             .map_err(|e| anyhow!("creating the connection: {e:?}"))?;
 
         let loud: Loudness = Arc::new(Mutex::new(HashMap::new()));
@@ -102,8 +152,13 @@ impl Peer {
             let _ = ice.send(event);
         })));
         pc.on_track(Some(Box::new(move |event| {
-            let MediaStreamTrack::Audio(track) = event.track else {
-                return;
+            let track = match event.track {
+                MediaStreamTrack::Audio(track) => track,
+                MediaStreamTrack::Video(track) => {
+                    let mid = event.transceiver.mid().unwrap_or_default();
+                    let _ = events.send(PeerEvent::Video { track, mid });
+                    return;
+                }
             };
             let _ = events.send(PeerEvent::Track {
                 track,
@@ -125,6 +180,11 @@ impl Peer {
             engine: Some(engine),
             _factory: factory,
         })
+    }
+
+    /// Video m-sections after the audio one: see [`video_lines`].
+    pub fn add_video_lines(&self, slots: usize) -> Result<()> {
+        video_lines(&self._factory, &self.pc, slots)
     }
 
     /// A new offer (not yet set as our local description).
@@ -154,6 +214,28 @@ impl Peer {
             .set_remote_description(desc)
             .await
             .map_err(|e| anyhow!("applying their answer: {e:?}"))
+    }
+
+    /// Applies a new offer and answers it, `edit` having the last word on
+    /// the answer; returns the answer as set.
+    pub async fn answer_offer(&self, sdp: &str, edit: impl FnOnce(String) -> String) -> Result<String> {
+        let desc = SessionDescription::parse(sdp, SdpType::Offer).map_err(|e| anyhow!("their offer: {e:?}"))?;
+        self.pc
+            .set_remote_description(desc)
+            .await
+            .map_err(|e| anyhow!("applying their offer: {e:?}"))?;
+        let answer = self
+            .pc
+            .create_answer(Default::default())
+            .await
+            .map_err(|e| anyhow!("answering: {e:?}"))?;
+        let answer = edit(answer.to_string());
+        let desc = SessionDescription::parse(&answer, SdpType::Answer).map_err(|e| anyhow!("our answer: {e:?}"))?;
+        self.pc
+            .set_local_description(desc)
+            .await
+            .map_err(|e| anyhow!("setting our answer: {e:?}"))?;
+        Ok(answer)
     }
 
     /// Applies the server's new offer and answers it locally.
@@ -266,5 +348,54 @@ impl Drop for Peer {
             let _ = engine.join();
         }
         lock(&self.devices).close_output();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Our libwebrtc's offer, without opening any device: Teams' translation
+    /// relies on its section ids.
+    #[tokio::test]
+    async fn the_offer_translates_for_teams() -> Result<()> {
+        let factory = PeerConnectionFactory::default();
+        let pc = factory
+            .create_peer_connection(RtcConfiguration::default())
+            .map_err(|e| anyhow!("{e:?}"))?;
+        let init = RtpTransceiverInit {
+            direction: RtpTransceiverDirection::SendRecv,
+            stream_ids: Vec::new(),
+            send_encodings: Vec::new(),
+        };
+        pc.add_transceiver_for_media(MediaType::Audio, init)
+            .map_err(|e| anyhow!("{e:?}"))?;
+        video_lines(&factory, &pc, 9)?;
+        let offer = pc
+            .create_offer(OfferOptions::default())
+            .await
+            .map_err(|e| anyhow!("{e:?}"))?
+            .to_string();
+        let offer = teams_sdp::with_teams_red_payload(&offer);
+        let plan = teams_sdp::OfferPlan {
+            screen_share_mids: vec!["11".to_owned()],
+            ..teams_sdp::OfferPlan::default()
+        };
+        let mut number = 0;
+        let mut numbers = || {
+            number += 1;
+            number
+        };
+        let signaled = teams_sdp::to_teams_offer(&offer, &plan, &mut numbers)?;
+        let shares: Vec<_> = signaled
+            .lines
+            .iter()
+            .filter(|l| l.role == teams_sdp::LineRole::ScreenShare)
+            .flat_map(|l| l.browser_mids.clone())
+            .collect();
+        assert_eq!(shares, ["11"]);
+        assert!(signaled.sdp.contains("H264"), "no H.264 to receive screens with");
+        pc.close();
+        Ok(())
     }
 }

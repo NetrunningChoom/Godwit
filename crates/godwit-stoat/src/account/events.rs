@@ -839,6 +839,9 @@ impl StoatAccount {
                 s.get("type").and_then(Value::as_str) == Some("call_started")
                     && s.get("finished_at").is_some_and(|f| !f.is_null())
             });
+        if kind == "UserMoveVoiceChannel" {
+            self.follow_voice_move(&v, out);
+        }
         self.store.apply_event(v, self.viewing.as_deref());
 
         // A new emoji can be in messages already shown as its id.

@@ -1346,7 +1346,7 @@ fn workspace_threads_navigation_refreshes_the_server_index_and_releases_chat_foc
     let id = room.id.clone();
     ready(&mut app, Network::Slack, vec![room]);
     app.dispatch(Action::SelectRoom(id.clone()));
-    let effects = app.dispatch(Action::ShowThreads);
+    let effects = app.dispatch(Action::ShowThreads(Some(server.clone())));
     assert!(app.state().showing_threads);
     assert!(app.state().selected.is_none());
     assert_eq!(app.state().selected_server.as_ref(), Some(&server));
@@ -1362,9 +1362,50 @@ fn workspace_threads_navigation_refreshes_the_server_index_and_releases_chat_foc
     );
     app.dispatch(Action::SelectRoom(id));
     assert!(!app.state().showing_threads);
-    app.dispatch(Action::ShowThreads);
+    app.dispatch(Action::ShowThreads(Some(server.clone())));
     app.dispatch(Action::ShowFriends);
     assert!(!app.state().showing_threads);
+}
+
+#[test]
+fn home_threads_load_every_workspace_and_dm_threads_stay_out_of_home_chats() {
+    let mut app = Application::default();
+    let server = ServerId::new(account(Network::Slack), "T");
+    let chat = dm(Network::Slack, "T:D", "ann");
+    let mut thread = room(Network::Slack, "T:D:1", RoomKind::Group);
+    thread.parent = Some("T:D".into());
+    let id = thread.id.clone();
+    ready(&mut app, Network::Slack, vec![chat, thread]);
+    app.apply(Event::ServersChanged {
+        account: account(Network::Slack),
+        servers: vec![Server {
+            id: server.clone(),
+            name: "Work".into(),
+            icon_url: None,
+            banner_url: None,
+            categories: Vec::new(),
+            muted: false,
+            folder: None,
+            rights: Default::default(),
+            scheduled_events: false,
+            can_view_moderation_log: false,
+            scheduled_event_count: 0,
+            edit_own_profile: false,
+        }],
+    });
+    assert_eq!(app.state().direct_rooms().count(), 1);
+
+    let effects = app.dispatch(Action::ShowThreads(None));
+    assert!(app.state().showing_threads && app.state().selected_server.is_none());
+    assert!(
+        commands(&effects)
+            .iter()
+            .any(|c| matches!(c, Command::LoadThreads { server: s, more: false } if s == &server))
+    );
+    assert!(!app.dispatch(Action::LoadMoreThreads).is_empty());
+
+    app.dispatch(Action::SelectRoom(id));
+    assert!(app.state().selected_server.is_none(), "a DM thread opens in Home");
 }
 
 #[test]
@@ -3526,15 +3567,41 @@ fn joining_leaving_and_switching_calls() {
     )));
 
     // A stale end for the old room doesn't drop the new call.
-    app.apply(Event::CallEnded { room: ia, reason: None });
+    app.apply(Event::CallEnded {
+        room: ia.clone(),
+        reason: None,
+    });
     assert!(app.state().call.is_some());
     app.apply(Event::CallEnded {
-        room: ib,
+        room: ib.clone(),
         reason: Some("server went away".into()),
     });
     assert!(app.state().call.is_none());
     assert_eq!(app.state().errors.len(), 1);
     assert!(app.dispatch(Action::LeaveCall).is_empty());
+
+    // A move by the network is followed from the call we're in, and only that.
+    app.dispatch(Action::JoinCall(ib.clone()));
+    app.apply(Event::CallMoved {
+        from: ia.clone(),
+        to: ia.clone(),
+    });
+    assert_eq!(app.state().call.as_ref().unwrap().room, ib, "in another call by now");
+    app.apply(Event::CallReconnecting { room: ib.clone() });
+    assert_eq!(app.state().call.as_ref().unwrap().status, CallStatus::Connecting);
+    let effects = app.apply(Event::CallMoved {
+        from: ib.clone(),
+        to: ia.clone(),
+    });
+    assert_eq!(
+        commands(&effects),
+        [
+            &Command::JoinCall { room: ia.clone() },
+            &Command::SetMuted(true),
+            &Command::SetDeafened(true)
+        ],
+        "mute and deafen carry over"
+    );
 }
 
 #[test]

@@ -19,6 +19,7 @@
 use std::{fmt, time::Duration};
 
 use anyhow::{Context, Result, bail};
+use futures_util::{StreamExt, stream::FuturesUnordered};
 use serde_json::Value;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -27,6 +28,10 @@ use tokio::{
 
 /// How long the page waits for someone to solve it.
 const WAIT: Duration = Duration::from_secs(10 * 60);
+/// Browsers can connect ahead of having a request to send.
+const REQUEST_WAIT: Duration = Duration::from_secs(10);
+/// The most connections the page answers at once.
+const MAX_CONNECTIONS: usize = 16;
 /// The most a request to the page may send: the solution is a few KiB.
 const MOST: usize = 64 * 1024;
 
@@ -195,12 +200,20 @@ impl Page {
     /// and the solution comes back as a POST to the same path.
     pub async fn solution(&self) -> Result<String> {
         tokio::time::timeout(WAIT, async {
+            // Answered side by side (as Yapfast's 65bedad9d does), so an
+            // idle connection can't hold back the page or the solution.
+            let mut requests = FuturesUnordered::new();
             loop {
-                let (stream, _) = self.listener.accept().await?;
-                match self.answer(stream).await {
-                    Ok(Some(solution)) => return Ok(solution),
-                    Ok(None) => {}
-                    Err(error) => godwit_core::verbose!("discord: a captcha page request failed: {error}"),
+                tokio::select! {
+                    connection = self.listener.accept(), if requests.len() < MAX_CONNECTIONS => {
+                        let (stream, _) = connection?;
+                        requests.push(self.answer(stream));
+                    }
+                    Some(answer) = requests.next() => match answer {
+                        Ok(Some(solution)) => return Ok(solution),
+                        Ok(None) => {}
+                        Err(error) => godwit_core::verbose!("discord: a captcha page request failed: {error}"),
+                    },
                 }
             }
         })
@@ -210,7 +223,9 @@ impl Page {
 
     /// Answers one request, giving the solution if it brought one.
     async fn answer(&self, mut stream: TcpStream) -> Result<Option<String>> {
-        let request = read(&mut stream).await?;
+        let request = tokio::time::timeout(REQUEST_WAIT, read(&mut stream))
+            .await
+            .context("no request came")??;
         let (head, body) = request.split_once("\r\n\r\n").context("an incomplete request")?;
         let mut words = head.split(' ');
         let (method, path) = (words.next(), words.next());
@@ -374,6 +389,20 @@ mod tests {
         ] {
             assert_eq!(solution_line(invalid), None);
         }
+    }
+
+    #[tokio::test]
+    async fn an_idle_connection_does_not_block_the_page() {
+        let page = Page::serve(&captcha()).await.unwrap();
+        let address = page.listener.local_addr().unwrap();
+        let path = page.path.clone();
+        let _idle = TcpStream::connect(address).await.unwrap();
+        let solution = tokio::spawn(async move { page.solution().await });
+        let mut browser = TcpStream::connect(address).await.unwrap();
+        let post = format!("POST {path} HTTP/1.1\r\nContent-Length: 6\r\n\r\nsolved");
+        browser.write_all(post.as_bytes()).await.unwrap();
+        let solution = tokio::time::timeout(Duration::from_secs(2), solution).await;
+        assert_eq!(solution.unwrap().unwrap().unwrap(), "solved");
     }
 
     #[test]

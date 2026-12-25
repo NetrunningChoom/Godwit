@@ -25,6 +25,73 @@ const IS_VOICE_MESSAGE: u64 = 1 << 13;
 /// A voice message's length and loudness curve: its attachment's
 /// `duration_secs` and base64 `waveform` (docs.discord.food, Attachment
 /// Object). None unless the message carries the voice-message flag.
+/// Message flags (docs.discord.food, Message Flags): the bot is still
+/// working on its answer; the message is made of components alone.
+const LOADING: u64 = 1 << 7;
+pub(super) const IS_COMPONENTS_V2: u64 = 1 << 15;
+
+/// What a Components V2 message holds, in reading order
+/// (https://discord.com/developers/docs/components/reference).
+#[derive(Default)]
+struct Layout {
+    text: Vec<String>,
+    /// `(media, is a file)`: an unfurled media item each.
+    media: Vec<(Value, bool)>,
+    /// Action rows, and sections' buttons as rows of their own.
+    rows: Vec<Value>,
+}
+
+impl Layout {
+    fn walk(&mut self, component: &Value) {
+        match component["type"].as_u64() {
+            Some(1) => self.rows.push(component.clone()),
+            Some(2) => self.rows.push(json!({ "type": 1, "components": [component] })),
+            // Sections and containers hold others; a section has one beside it.
+            Some(9 | 17) => {
+                for child in component["components"].as_array().into_iter().flatten() {
+                    self.walk(child);
+                }
+                if component["accessory"].is_object() {
+                    self.walk(&component["accessory"]);
+                }
+            }
+            Some(10) => self.text.extend(component["content"].as_str().map(str::to_owned)),
+            Some(11) => self.media.push((component["media"].clone(), false)),
+            Some(12) => {
+                for item in component["items"].as_array().into_iter().flatten() {
+                    self.media.push((item["media"].clone(), false));
+                }
+            }
+            Some(13) => self.media.push((component["file"].clone(), true)),
+            _ => {}
+        }
+    }
+}
+
+fn media_attachment(media: &Value, file: bool) -> Option<Attachment> {
+    let url = media["url"].as_str().filter(|u| u.starts_with("https://"))?;
+    let ctype = media["content_type"].as_str().unwrap_or_default();
+    let kind = if ctype.starts_with("video/") {
+        AttachmentKind::Video
+    } else if file || ctype.starts_with("audio/") {
+        AttachmentKind::File
+    } else {
+        AttachmentKind::Image
+    };
+    let size = |k: &str| media[k].as_u64().and_then(|v| u32::try_from(v).ok());
+    let path = url.split('?').next().unwrap_or(url);
+    Some(Attachment {
+        name: path.rsplit('/').next().unwrap_or("file").into(),
+        url: url.into(),
+        kind,
+        size: 0,
+        dimensions: size("width").zip(size("height")),
+        original_url: None,
+        spoiler: false,
+        voice: None,
+    })
+}
+
 fn voice_clip(flags: u64, attachment: &serde_json::Value) -> Option<VoiceClip> {
     if flags & IS_VOICE_MESSAGE == 0 {
         return None;
@@ -94,7 +161,18 @@ impl DiscordAccount {
             .or_else(|| self.store.channels.get(channel).and_then(|c| c.guild.clone()));
         let author = m["author"]["id"].as_str().unwrap_or_default();
         let kind = m["type"].as_u64().unwrap_or_default();
-        let components = parse_message_components(&m["components"]);
+        let flags = m["flags"].as_u64().unwrap_or_default();
+        let mut layout = Layout::default();
+        if flags & IS_COMPONENTS_V2 != 0 {
+            for component in m["components"].as_array().into_iter().flatten() {
+                layout.walk(component);
+            }
+        }
+        let components = if flags & IS_COMPONENTS_V2 != 0 {
+            parse_message_components(&Value::Array(std::mem::take(&mut layout.rows)))
+        } else {
+            parse_message_components(&m["components"])
+        };
         if components.is_some() {
             self.component_contexts.borrow_mut().insert(
                 id.to_owned(),
@@ -116,7 +194,14 @@ impl DiscordAccount {
         if forwarded.is_none() && m["poll"].is_object() {
             self.polls.borrow_mut().insert(id.to_owned(), m.clone());
         }
-        let content = body["content"].as_str().unwrap_or_default();
+        let mut content = body["content"].as_str().unwrap_or_default();
+        let laid_out = layout.text.join("\n");
+        if content.is_empty() {
+            content = &laid_out;
+        }
+        if content.is_empty() && flags & LOADING != 0 {
+            content = "*Thinking…*";
+        }
         let names = self.names(guild.as_deref());
         // Default (0) and replies (19) are people's; the rest Discord writes.
         let system = !matches!(kind, 0 | 19 | 20 | 23);
@@ -138,7 +223,7 @@ impl DiscordAccount {
                 None => (rich, Markup::Rich),
             }
         };
-        let attachments = body["attachments"]
+        let mut attachments: Vec<Attachment> = body["attachments"]
             .as_array()
             .into_iter()
             .flatten()
@@ -172,6 +257,15 @@ impl DiscordAccount {
                 })
             })
             .collect();
+        // A V2 message shows its media where its components put it; the
+        // uploads they name are among the attachments already listed.
+        for (media, file) in &layout.media {
+            if let Some(a) = media_attachment(media, *file)
+                && !attachments.iter().any(|b| b.url == a.url)
+            {
+                attachments.push(a);
+            }
+        }
         let reactions = m["reactions"]
             .as_array()
             .into_iter()
@@ -193,7 +287,7 @@ impl DiscordAccount {
             system,
             text: text.into(),
             markup,
-            source: content.into(),
+            source: body["content"].as_str().unwrap_or_default().into(),
             reply_to: (kind == 19)
                 .then(|| m["message_reference"]["message_id"].as_str())
                 .flatten()
@@ -205,7 +299,7 @@ impl DiscordAccount {
                 .as_array()
                 .into_iter()
                 .flatten()
-                .filter_map(embed)
+                .filter_map(|e| embed(e, &names))
                 .collect(),
             invites: invite_codes(content).into_iter().map(Into::into).collect(),
             reactions,
@@ -539,6 +633,31 @@ fn parse_message_components(value: &Value) -> Option<godwit_core::message::Messa
         }
     }
     (!rows.is_empty()).then_some(MessageComponents { rows })
+}
+
+#[cfg(test)]
+mod layout_tests {
+    use super::*;
+
+    #[test]
+    fn components_v2_give_their_text_media_and_buttons() {
+        let message = json!([{ "type": 17, "components": [
+            { "type": 10, "content": "# Title" },
+            { "type": 9, "components": [{ "type": 10, "content": "body" }],
+              "accessory": { "type": 2, "style": 1, "label": "Go", "custom_id": "go" } },
+            { "type": 12, "items": [{ "media": { "url": "https://cdn.example/a.png?x=1" } }] },
+            { "type": 14 },
+            { "type": 1, "components": [{ "type": 2, "label": "Row", "custom_id": "r" }] }
+        ]}]);
+        let mut layout = Layout::default();
+        for component in message.as_array().into_iter().flatten() {
+            layout.walk(component);
+        }
+        assert_eq!(layout.text, ["# Title", "body"]);
+        assert_eq!(layout.rows.len(), 2);
+        let picture = media_attachment(&layout.media[0].0, false).expect("a picture");
+        assert_eq!((&*picture.name, picture.kind), ("a.png", AttachmentKind::Image));
+    }
 }
 
 #[cfg(test)]

@@ -72,6 +72,8 @@ export component Timeline inherits Rectangle {
     in property <bool> can-call;
     // Calls exist on this network but don't work in Godwit yet: the button shows disabled.
     in property <string> call-unavailable;
+    /// How many are in this chat's call right now.
+    in property <int> call-people;
     // A server channel or group: it has a member list to show.
     in property <bool> has-members;
     // The room's pinned messages can be seen (a header button) and set (the menu).
@@ -172,11 +174,10 @@ export component Timeline inherits Rectangle {
     callback autocomplete-picked(int);
     in property <[AutocompleteItem]> autocomplete-rows;
     property <int> autocomplete-index: 0;
-    // The suggestion list's geometry, here because the popup's insides
-    // can't be reached from outside it.
+    // The suggestion list's geometry.
     property <length> autocomplete-row: 38px;
     property <length> autocomplete-pad: Theme.space-1;
-    // The chat area above the composer, which the popup covers.
+    // The chat area above the composer, which the list's layer covers.
     property <length> autocomplete-area: max(0px, composer-box.absolute-position.y - root.absolute-position.y);
     // Sized to its rows, at most 220px and never taller than the chat above;
     // more rows scroll inside instead of spilling over the input.
@@ -195,9 +196,6 @@ export component Timeline inherits Rectangle {
     changed autocomplete-rows => {
         autocomplete-index = 0;
         autocomplete-scroll = 0px;
-        // A PopupWindow only appears through show(); `visible` never opens it.
-        autocomplete-menu.close();
-        if autocomplete-rows.length > 0 { autocomplete-menu.show(); }
     }
     in property <int> inserted-at;
     in property <int> insert-serial;
@@ -526,8 +524,8 @@ export component Timeline inherits Rectangle {
                 if root.can-call && !root.call-here: Rectangle { width: 12px; }
                 if root.can-call && !root.call-here: Button {
                     y: (parent.height - self.height) / 2;
-                    kind: "tonal";
-                    text: "Join call";
+                    kind: root.call-people > 0 ? "filled" : "tonal";
+                    text: root.call-people > 0 ? "Join call · " + root.call-people + " in it" : "Join call";
                     clicked => { root.join-call(); }
                 }
                 if !root.can-call && root.call-unavailable != "": Rectangle { width: 12px; }
@@ -591,12 +589,7 @@ export component Timeline inherits Rectangle {
                     root.call-panel-dragged = false;
                 }
             }
-            init => {
-                root.call-panel-shown-h = self.height;
-                if !self.showing-video {
-                    root.call-panel-dragged = false;
-                }
-            }
+            init => { root.call-panel-shown-h = self.height; }
             changed height => { root.call-panel-shown-h = self.height; }
             VerticalLayout {
                 spacing: 0px;
@@ -1345,56 +1338,6 @@ export component Timeline inherits Rectangle {
                     MenuRow { glyph: Icons.notes; label: "Create poll"; clicked => { root.create-poll(); } }
                 }
             }
-            autocomplete-menu := PopupWindow {
-                // Matches the composer suggestions in stoatchat/for-web's text editor; keeping this
-                // popup above the input also leaves the chat's newest message visible.
-                // It covers the chat above the composer (never the composer, so
-                // typing and clicking in the input go on): a click anywhere in
-                // that area closes it, as Escape does.
-                x: root.absolute-position.x - parent.absolute-position.x;
-                y: root.absolute-position.y - parent.absolute-position.y;
-                width: root.width;
-                height: root.autocomplete-area;
-                // Typing in the input must not close it; the rows empty when the token ends.
-                close-policy: no-auto-close;
-                TouchArea {
-                    clicked => { root.autocomplete-picked(-2); }
-                }
-                Rectangle {
-                    x: Theme.gap-lg;
-                    y: parent.height - self.height;
-                    width: min(320px, root.width - Theme.gap-lg * 2);
-                    height: root.autocomplete-height;
-                    background: Theme.surface-high;
-                    border-radius: Theme.radius-md;
-                    clip: true;
-                    // Swallows clicks between rows, so they don't close the list.
-                    TouchArea { }
-                    Flickable {
-                        x: root.autocomplete-pad;
-                        y: root.autocomplete-pad;
-                        width: parent.width - root.autocomplete-pad * 2;
-                        height: parent.height - root.autocomplete-pad * 2;
-                        content-height: root.autocomplete-row * root.autocomplete-rows.length;
-                        content-y <=> root.autocomplete-scroll;
-                        for item[i] in root.autocomplete-rows: Rectangle {
-                            y: root.autocomplete-row * i;
-                            height: root.autocomplete-row;
-                            border-radius: Theme.radius-sm;
-                            background: i == root.autocomplete-index ? Theme.secondary-container : transparent;
-                            HorizontalLayout {
-                                padding-left: Theme.space-3;
-                                padding-right: Theme.space-3;
-                                spacing: Theme.space-3;
-                                Text { text: item.kind == 0 ? "@" : (item.kind == 1 ? "#" : ":"); color: Theme.primary; vertical-alignment: center; }
-                                EmojiText { text: item.name; runs: item.name-runs; color: Theme.on-surface; horizontal-stretch: 1; }
-                                Text { text: item.detail; color: Theme.on-surface-variant; font-size: Theme.text-caption; overflow: elide; vertical-alignment: center; }
-                            }
-                            TouchArea { mouse-cursor: pointer; clicked => { root.autocomplete-picked(i); } }
-                        }
-                    }
-                }
-            }
             composer := HorizontalLayout {
                 padding-left: Theme.gap-lg;
                 padding-right: Theme.gap-lg;
@@ -1628,6 +1571,53 @@ export component Timeline inherits Rectangle {
             picked(r, c, keep) => { root.picker-picked(r, c, keep); }
             scrolled-to(r) => { root.picker-scrolled(r); }
             escape => { root.close-picker(); }
+        }
+    }
+    // Composer suggestions, above the input as in stoatchat/for-web. Not a
+    // PopupWindow: that takes the keyboard, so typing and the arrow keys
+    // would stop reaching the composer. The layer covers the chat only, and
+    // a click on it closes the list.
+    if root.autocomplete-rows.length > 0: Rectangle {
+        x: 0px;
+        y: 0px;
+        width: root.width;
+        height: root.autocomplete-area;
+        TouchArea {
+            clicked => { root.autocomplete-picked(-2); }
+        }
+        Rectangle {
+            x: Theme.gap-lg;
+            y: parent.height - self.height;
+            width: min(320px, root.width - Theme.gap-lg * 2);
+            height: root.autocomplete-height;
+            background: Theme.surface-high;
+            border-radius: Theme.radius-md;
+            clip: true;
+            // Swallows clicks between rows, so they don't close the list.
+            TouchArea { }
+            Flickable {
+                x: root.autocomplete-pad;
+                y: root.autocomplete-pad;
+                width: parent.width - root.autocomplete-pad * 2;
+                height: parent.height - root.autocomplete-pad * 2;
+                content-height: root.autocomplete-row * root.autocomplete-rows.length;
+                content-y <=> root.autocomplete-scroll;
+                for item[i] in root.autocomplete-rows: Rectangle {
+                    y: root.autocomplete-row * i;
+                    height: root.autocomplete-row;
+                    border-radius: Theme.radius-sm;
+                    background: i == root.autocomplete-index ? Theme.secondary-container : transparent;
+                    HorizontalLayout {
+                        padding-left: Theme.space-3;
+                        padding-right: Theme.space-3;
+                        spacing: Theme.space-3;
+                        Text { text: item.kind == 0 ? "@" : (item.kind == 1 ? "#" : ":"); color: Theme.primary; vertical-alignment: center; }
+                        EmojiText { text: item.name; runs: item.name-runs; color: Theme.on-surface; horizontal-stretch: 1; }
+                        Text { text: item.detail; color: Theme.on-surface-variant; font-size: Theme.text-caption; overflow: elide; vertical-alignment: center; }
+                    }
+                    TouchArea { mouse-cursor: pointer; clicked => { root.autocomplete-picked(i); } }
+                }
+            }
         }
     }
     // Someone's sound here: volume 0–200% and a mute that only we hear.

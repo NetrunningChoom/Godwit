@@ -620,6 +620,20 @@ impl Application {
                 })
                 .collect()
             }
+            Event::CallReconnecting { room } => {
+                if let Some(call) = self.state.call.as_mut().filter(|c| c.room == room) {
+                    call.status = CallStatus::Connecting;
+                }
+                Vec::new()
+            }
+            Event::CallMoved { from, to } => {
+                if self.state.call.as_ref().is_some_and(|c| c.room != from) {
+                    return Vec::new();
+                }
+                // The old room is already gone on the server: nothing to leave.
+                self.state.call = None;
+                self.dispatch_join_call(to)
+            }
             Event::CallLatency { room, milliseconds } => {
                 if let Some(call) = self.state.call.as_mut().filter(|c| c.room == room) {
                     call.latency_ms = milliseconds;

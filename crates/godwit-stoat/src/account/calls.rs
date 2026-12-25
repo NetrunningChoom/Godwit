@@ -63,6 +63,42 @@ impl StoatAccount {
         out.push(Event::CallStreams { room, streams });
     }
 
+    /// `UserMoveVoiceChannel`: we were moved to another voice channel, with
+    /// a token for it (stoatchat `crates/delta/src/routes/servers/member_edit.rs`;
+    /// the event is in `crates/core/database/src/events/client.rs`). It reaches
+    /// all our sessions; only the one in the old call follows.
+    pub(super) fn follow_voice_move(&mut self, event: &serde_json::Value, out: &mut Vec<Event>) {
+        let field = |name| event.get(name).and_then(serde_json::Value::as_str);
+        let (Some(node), Some(from), Some(to), Some(token)) =
+            (field("node"), field("from"), field("to"), field("token"))
+        else {
+            return;
+        };
+        let was_here = self.call.as_ref().is_some_and(|c| c.channel == from)
+            || self
+                .dropped_call
+                .take()
+                .is_some_and(|(channel, at)| channel == from && at.elapsed() < MOVE_GRACE);
+        if !was_here {
+            return;
+        }
+        let url = self
+            .config
+            .as_ref()
+            .and_then(|c| c.features.livekit.as_ref())
+            .and_then(|l| l.nodes.iter().find(|n| n.name == node))
+            .map(|n| n.public_url.clone());
+        let (Some(url), Some(from), Some(to_room)) = (url, self.room_id(from), self.room_id(to)) else {
+            return;
+        };
+        let auth = VoiceAuth {
+            token: token.to_owned(),
+            url,
+        };
+        self.moved_call = Some((to.to_owned(), auth));
+        out.push(Event::CallMoved { from, to: to_room });
+    }
+
     pub(super) fn handle_voice(&mut self, e: VoiceEvent, out: &mut Vec<Event>) {
         let Some(call) = self.call.as_mut() else { return };
         let Some(room) = self.account.clone().map(|a| RoomId::new(a, call.channel.as_str())) else {
@@ -73,6 +109,10 @@ impl StoatAccount {
                 out.push(Event::CallConnected { room });
                 return;
             }
+            VoiceEvent::Reconnecting => {
+                out.push(Event::CallReconnecting { room });
+                return;
+            }
             VoiceEvent::Latency(milliseconds) => {
                 out.push(Event::CallLatency { room, milliseconds });
                 return;
@@ -80,6 +120,7 @@ impl StoatAccount {
             VoiceEvent::Disconnected { reason } => {
                 if let Some(r) = &reason {
                     eprintln!("error: voice: {r}");
+                    self.dropped_call = Some((call.channel.clone(), std::time::Instant::now()));
                 }
                 self.call = None;
                 out.push(Event::CallEnded {

@@ -8,6 +8,8 @@
 //! editing, deleting, reactions, files, read state and typing. Calls are not
 //! available yet.
 
+#[path = "calls.rs"]
+mod call_events;
 mod commands;
 mod events;
 mod messages;
@@ -29,7 +31,10 @@ use serde_json::Value;
 
 use crate::api::PAGE;
 use crate::backend::{self, Answer, Cmd, Ev, Handle, Request};
+use crate::calls::{self, CallCmd, CallEvent};
 use crate::{html, session};
+use call_events::has_calls;
+use godwit_voice::call::VoiceSettings;
 
 /// Where signing in stands, for the sign-in screen.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -77,6 +82,8 @@ struct Conversation {
     hidden: bool,
     parent: Option<String>,
     participating: bool,
+    /// A meeting chat's `(tenant, organiser)`, needed to join its call.
+    meeting: Option<(String, String)>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -126,6 +133,14 @@ pub struct TeamsAccount {
     media_region: String,
     /// Authors met without a name since names were last asked for.
     unnamed: HashSet<String>,
+    voice_settings: VoiceSettings,
+    /// The call we're in: its number (to drop old events) and room.
+    call: Option<(u64, RoomId)>,
+    next_call: u64,
+    /// Per chat, its newest call message (time, still going).
+    live_calls: HashMap<String, (i64, bool)>,
+    /// Calls seen starting or ending, not sent to the app yet.
+    call_news: Vec<Event>,
 }
 
 /// A contact address's id: `…/contacts/8:orgid:…` → `8:orgid:…`.
@@ -235,6 +250,11 @@ impl TeamsAccount {
             persist,
             media: None,
             media_region: "emea".into(),
+            voice_settings: VoiceSettings::default(),
+            call: None,
+            next_call: 0,
+            live_calls: HashMap::new(),
+            call_news: Vec::new(),
         }
     }
 
@@ -250,6 +270,14 @@ impl TeamsAccount {
             crate::api::seg(user)
         );
         self.media.as_ref()?.address("", &url)
+    }
+
+    pub fn set_voice_settings(&mut self, settings: VoiceSettings) {
+        if self.call.is_some() {
+            self.net
+                .send(Cmd::CallCmd(CallCmd::Settings(Box::new(settings.clone()))));
+        }
+        self.voice_settings = settings;
     }
 
     pub fn slot(&self) -> u32 {

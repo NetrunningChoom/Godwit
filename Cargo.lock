@@ -3427,11 +3427,13 @@ dependencies = [
  "futures-util",
  "godwit-core",
  "godwit-secrets",
+ "godwit-voice",
  "rand 0.9.5",
  "reqwest 0.13.5",
  "rustls",
  "serde",
  "serde_json",
+ "teams-sdp",
  "tokio",
  "tokio-tungstenite 0.30.0",
 ]
@@ -3461,6 +3463,7 @@ dependencies = [
  "pulseaudio",
  "serde",
  "symphonia",
+ "teams-sdp",
  "tokio",
  "tokio-tungstenite 0.30.0",
  "url",
@@ -8822,8 +8825,6 @@ dependencies = [
 [[package]]
 name = "softbuffer"
 version = "0.4.8"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "aac18da81ebbf05109ab275b157c22a653bb3c12cf884450179942f81bcbf6c3"
 dependencies = [
  "as-raw-xcb-connection",
  "bytemuck",
@@ -9335,6 +9336,10 @@ dependencies = [
  "windows 0.62.2",
  "windows-version",
 ]
+
+[[package]]
+name = "teams-sdp"
+version = "0.1.0"
 
 [[package]]
 name = "tempfile"

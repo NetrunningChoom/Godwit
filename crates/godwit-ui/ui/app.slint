@@ -566,6 +566,8 @@ export component AppWindow inherits Window {
     callback show-server-events();
     callback server-event-interested(int, bool);
     in property <bool> can-show-threads;
+    // Home has a Threads page too, for threads in direct messages.
+    in property <bool> home-threads;
     in property <[ThreadItem]> thread-items;
     callback show-threads();
     callback overview-thread-open(int);
@@ -584,6 +586,7 @@ export component AppWindow inherits Window {
     in-out property <bool> friend-group-capable: false;
     in-out property <string> group-name;
     in property <bool> in-call;
+    changed in-call => { if !self.in-call { self.call-panel-dragged = false; } }
     in property <string> call-status;
     in property <int> call-quality: -1;
     in property <int> call-latency: -1;
@@ -644,6 +647,7 @@ export component AppWindow inherits Window {
     callback cancel-screen-share();
     in property <bool> can-call;
     in property <string> call-unavailable;
+    in property <int> call-people;
     in property <bool> has-members;
     in property <bool> has-pins;
     in property <bool> has-search;
@@ -1046,6 +1050,10 @@ export component AppWindow inherits Window {
     in-out property <length> members-w: Theme.sidebar-width;
     in-out property <bool> combined-resize-hover;
     callback panels-resized(length, length);
+    // The call panel's dragged height, kept here: the chat view holding the
+    // panel is rebuilt when another page is shown. A new call sizes itself.
+    property <bool> call-panel-dragged;
+    property <length> call-panel-h: 420px;
     in property <[string]> tones;
     in-out property <int> tone-index;
     in property <[string]> people-networks;
@@ -1364,6 +1372,7 @@ export component AppWindow inherits Window {
                             people-selected: root.showing-people;
                             show-people => { root.show-people(); }
                             can-show-threads: root.can-show-threads;
+                            home-threads: root.home-threads;
                             threads-selected: root.showing-threads;
                             show-threads => { root.show-threads(); }
                             server-event-count: root.server-event-count;
@@ -1465,6 +1474,7 @@ export component AppWindow inherits Window {
                                     if root.showing-threads: Threads {
                                         horizontal-stretch: 1;
                                         items: root.thread-items;
+                                        home: root.home-threads;
                                         open(i) => { root.overview-thread-open(i); }
                                         refresh => { root.show-threads(); }
                                         load-more => { root.threads-load-more(); }
@@ -1546,6 +1556,8 @@ export component AppWindow inherits Window {
                                     if root.has-room && !root.page && root.invite-from == "": Timeline {
                                         horizontal-stretch: 1;
                                         sidebar-width <=> root.sidebar-w;
+                                        call-panel-dragged <=> root.call-panel-dragged;
+                                        call-panel-h <=> root.call-panel-h;
                                         combined-resize-hover <=> root.combined-resize-hover;
                                         sidebar-width-committed => { root.panels-resized(root.sidebar-w, root.members-w); }
                                         title: root.room-title;
@@ -1586,6 +1598,7 @@ export component AppWindow inherits Window {
                                         files: root.files;
                                         can-call: root.can-call;
                                         call-unavailable: root.call-unavailable;
+                                        call-people: root.call-people;
                                         call-here: root.call-here;
                                         call-members: root.call-members;
                                         call-stage-topic: root.call-stage-topic;

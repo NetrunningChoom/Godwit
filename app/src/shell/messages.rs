@@ -202,7 +202,8 @@ impl Shell {
                 .map(|a| a.mention_specials(&room))
                 .unwrap_or_default();
             let candidates = autocomplete_candidates(self.app.state(), &room, trigger.kind, specials);
-            self.autocomplete = autocomplete::matches(&candidates, &trigger.query, 8)
+            // More than the list shows at once: it scrolls.
+            self.autocomplete = autocomplete::matches(&candidates, &trigger.query, 50)
                 .into_iter()
                 .cloned()
                 .collect();

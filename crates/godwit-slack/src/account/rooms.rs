@@ -229,7 +229,14 @@ impl SlackAccount {
                     edit_own_profile: false,
                     // Each channel, then its threads, the most recently active first.
                     categories: {
-                        let mut relevant: Vec<_> = ws.threads.iter().filter(|(_, t)| t.subscribed).collect();
+                        // Channels' threads only: DMs' are on Home's Threads page.
+                        let mut relevant: Vec<_> = ws
+                            .threads
+                            .iter()
+                            .filter(|((c, _), t)| {
+                                t.subscribed && ws.conversations.get(c).is_some_and(|c| c.kind == Kind::Channel)
+                            })
+                            .collect();
                         relevant.sort_by(|a, b| ts_ms(&b.1.latest).cmp(&ts_ms(&a.1.latest)).then_with(|| a.0.cmp(b.0)));
                         let recent = Category {
                             id: None,

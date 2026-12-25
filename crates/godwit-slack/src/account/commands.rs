@@ -159,7 +159,7 @@ impl SlackAccount {
                                 .and_then(|w| w.threads.get_mut(&(channel.to_owned(), ts.to_owned())))
                             {
                                 t.subscribed = true;
-                                t.preview = converted.plain.chars().take(400).collect();
+                                t.preview = thread_preview(&converted.plain);
                                 if newer(read, &t.last_read) {
                                     t.last_read = read.to_owned();
                                 }

@@ -15,6 +15,7 @@ pub mod account;
 pub mod api;
 pub mod auth;
 pub mod backend;
+pub mod calls;
 pub mod emoji;
 pub mod html;
 pub mod session;

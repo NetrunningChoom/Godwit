@@ -178,6 +178,9 @@ pub enum VoiceEvent {
     Connected {
         channel: String,
     },
+    /// The connection dropped and is being made again (the server moved or
+    /// restarted); `Connected` follows once it's back.
+    Reconnecting,
     /// Latest ICE candidate-pair round trip in milliseconds, if available.
     Latency(Option<u16>),
     Disconnected {
@@ -818,6 +821,25 @@ async fn call(
                     }
                     RoomEvent::TrackUnmuted { participant, publication } if publication.source() == TrackSource::Microphone => {
                         emit(VoiceEvent::Muted { identity: participant.identity().to_string(), muted: false });
+                    }
+                    RoomEvent::Reconnecting => emit(VoiceEvent::Reconnecting),
+                    RoomEvent::Reconnected => {
+                        emit(VoiceEvent::Connected { channel: channel.to_string() });
+                        emit(VoiceEvent::Participants(participants(&room)));
+                        emit(VoiceEvent::Videos(videos.clone()));
+                    }
+                    // A full reconnect publishes our tracks again under new ids, and
+                    // the SDK enables a track as it publishes it, muted or not.
+                    RoomEvent::LocalTrackRepublished { previous_sid, publication, .. } => {
+                        if muted {
+                            set_microphone_muted(&track, true);
+                        }
+                        if let Some((sid, _)) = camera.as_mut().filter(|(sid, _)| *sid == previous_sid) {
+                            *sid = publication.sid();
+                        }
+                        if let Some((sid, _)) = share.as_mut().filter(|(sid, _)| *sid == previous_sid) {
+                            *sid = publication.sid();
+                        }
                     }
                     RoomEvent::Disconnected { reason } => break Err(anyhow!("disconnected by server: {reason:?}")),
                     _ => {}

@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Godwit contributors
 //! Google Chat WebChannel, following mautrix-googlechat's maugclib/channel.py.
 //! These are server-held streaming requests, not periodic history polling.
-use crate::{proto, session::Saved};
+use crate::{cookies::Jar, proto};
 use anyhow::{Context, Result, bail};
 use reqwest::{Client, Response, header};
 use serde_json::{Value, json};
@@ -102,6 +102,7 @@ impl Downtime {
 
 struct Channel {
     http: Client,
+    cookies: Jar,
     sid: String,
     aid: i64,
     rid: u64,
@@ -112,15 +113,11 @@ struct Channel {
 }
 
 impl Channel {
-    async fn new(saved: &Saved, active: tokio::sync::watch::Receiver<bool>) -> Result<Self> {
-        Self::new_at(saved, active, BASE).await
+    async fn new(cookies: &Jar, active: tokio::sync::watch::Receiver<bool>) -> Result<Self> {
+        Self::new_at(cookies, active, BASE).await
     }
-    async fn new_at(saved: &Saved, active: tokio::sync::watch::Receiver<bool>, base: &str) -> Result<Self> {
-        let mut cookies =
-            header::HeaderValue::from_str(&crate::auth::cookie_header(saved)).context("invalid Chat cookies")?;
-        cookies.set_sensitive(true);
+    async fn new_at(cookies: &Jar, active: tokio::sync::watch::Receiver<bool>, base: &str) -> Result<Self> {
         let mut headers = header::HeaderMap::new();
-        headers.insert(header::COOKIE, cookies);
         headers.insert(
             header::USER_AGENT,
             header::HeaderValue::from_static(crate::api::USER_AGENT),
@@ -142,50 +139,20 @@ impl Channel {
                 NET,
                 godwit_core::net::Class::Auth,
                 http.get(format!("{base}register?ignore_compass_cookie=1"))
+                    .header(header::COOKIE, cookies.header())
                     .header(header::CONTENT_TYPE, "application/x-protobuf"),
             ),
         )
         .await
         .context("Chat stream registration timed out")?
         .map_err(|_| anyhow::anyhow!("Chat stream registration failed"))?;
+        // Takes in Google's COMPASS cookie, which binds the registered
+        // dynamite-ui channel.
+        cookies.absorb(response.headers());
         check(&response)?;
-        // Google's COMPASS cookie binds the registered dynamite-ui channel.
-        let compass = response
-            .headers()
-            .get_all(header::SET_COOKIE)
-            .iter()
-            .filter_map(|h| h.to_str().ok())
-            .find_map(|h| h.split(';').next().filter(|v| v.starts_with("COMPASS=")))
-            .map(str::to_owned);
-        let http = if let Some(compass) = compass {
-            let mut current = saved.clone();
-            current.cookies.retain(|(name, _)| name != "COMPASS");
-            let mut cookie =
-                header::HeaderValue::from_str(&format!("{}; {compass}", crate::auth::cookie_header(&current)))
-                    .context("invalid Chat stream cookie")?;
-            cookie.set_sensitive(true);
-            let mut headers = header::HeaderMap::new();
-            headers.insert(header::COOKIE, cookie);
-            headers.insert(
-                header::USER_AGENT,
-                header::HeaderValue::from_static(crate::api::USER_AGENT),
-            );
-            headers.insert(
-                header::REFERER,
-                header::HeaderValue::from_static("https://chat.google.com/"),
-            );
-            Client::builder()
-                .default_headers(headers)
-                .redirect(reqwest::redirect::Policy::none())
-                .connect_timeout(Duration::from_secs(15))
-                .retry(reqwest::retry::never())
-                .build()
-                .context("could not prepare Chat stream")?
-        } else {
-            http
-        };
         Ok(Self {
             http,
+            cookies: cookies.clone(),
             sid: String::new(),
             aid: 0,
             rid: 10_000 + rand_id() % 90_000,
@@ -211,6 +178,7 @@ impl Channel {
                 godwit_core::net::Class::Poll(Duration::from_secs(1)),
                 self.http
                     .post(format!("{}events", self.base))
+                    .header(header::COOKIE, self.cookies.header())
                     .query(&[
                         ("VER", "8".to_owned()),
                         ("RID", self.rid.to_string()),
@@ -258,7 +226,10 @@ impl Channel {
             godwit_core::net::stream(
                 NET,
                 godwit_core::net::Class::Poll(Duration::from_secs(1)),
-                self.http.get(format!("{}events", self.base)).query(&query),
+                self.http
+                    .get(format!("{}events", self.base))
+                    .header(header::COOKIE, self.cookies.header())
+                    .query(&query),
             ),
         )
         .await
@@ -284,15 +255,18 @@ impl Channel {
                     NET,
                     // Sent right after the stream opens, on the same endpoint.
                     godwit_core::net::Class::Live,
-                    self.http.get(format!("{}events", self.base)).query(&[
-                        ("VER", "8"),
-                        ("RID", "rpc"),
-                        ("SID", self.sid.as_str()),
-                        ("AID", "0"),
-                        ("CI", "0"),
-                        ("TYPE", "xmlhttp"),
-                        ("t", "1"),
-                    ]),
+                    self.http
+                        .get(format!("{}events", self.base))
+                        .header(header::COOKIE, self.cookies.header())
+                        .query(&[
+                            ("VER", "8"),
+                            ("RID", "rpc"),
+                            ("SID", self.sid.as_str()),
+                            ("AID", "0"),
+                            ("CI", "0"),
+                            ("TYPE", "xmlhttp"),
+                            ("t", "1"),
+                        ]),
                 ),
             )
             .await
@@ -373,13 +347,13 @@ fn rand_id() -> u64 {
 
 /// Re-register with backoff after transport failures. The owner aborts this
 /// task when switching sessions or signing out.
-pub async fn run(saved: Saved, news: mpsc::UnboundedSender<News>, active: tokio::sync::watch::Receiver<bool>) {
+pub async fn run(cookies: Jar, news: mpsc::UnboundedSender<News>, active: tokio::sync::watch::Receiver<bool>) {
     let mut wait = Duration::from_secs(5);
     let mut downtime = Downtime::default();
     loop {
         let start = tokio::time::Instant::now();
         let result = async {
-            let mut channel = Channel::new(&saved, active.clone()).await?;
+            let mut channel = Channel::new(&cookies, active.clone()).await?;
             loop {
                 let began = tokio::time::Instant::now();
                 channel.receive(&news).await?;
@@ -528,7 +502,7 @@ mod tests {
             }
             requests
         });
-        let saved = Saved {
+        let saved = crate::session::Saved {
             cookies: vec![
                 ("SID".into(), "synthetic-only".into()),
                 ("SAPISID".into(), "synthetic-only".into()),
@@ -539,7 +513,7 @@ mod tests {
         let _ = rustls::crypto::ring::default_provider().install_default();
         let active = tokio::sync::watch::Sender::new(true);
         let (tx, mut rx) = mpsc::unbounded_channel();
-        let mut channel = Channel::new_at(&saved, active.subscribe(), &format!("http://{address}/"))
+        let mut channel = Channel::new_at(&Jar::new(saved), active.subscribe(), &format!("http://{address}/"))
             .await
             .unwrap();
         tokio::time::timeout(Duration::from_secs(5), channel.receive(&tx))

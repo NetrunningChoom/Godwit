@@ -577,6 +577,19 @@ impl Application {
     /// does: the one last open there, else its first text channel; Home
     /// without a previous DM shows Friends. Without this the DM stayed open
     /// beside the server's channel list until a channel was clicked.
+    /// The servers whose threads the Threads page shows: the one given, or
+    /// (Home) all that list their threads that way.
+    fn thread_servers(&self, server: Option<&ServerId>) -> Vec<ServerId> {
+        let all: Vec<&ServerId> = match server {
+            Some(server) => vec![server],
+            None => self.state.servers.iter().map(|s| &s.id).collect(),
+        };
+        all.into_iter()
+            .filter(|id| id.account.network.thread_style() == crate::network::ThreadStyle::Panel)
+            .cloned()
+            .collect()
+    }
+
     /// People, Active now or Notifications in place of the open room.
     fn show_page(&mut self, page: Page) -> Vec<Effect> {
         self.state.showing_threads = false;
@@ -909,9 +922,11 @@ impl Application {
     }
 
     fn has_members(&self, room: &RoomId) -> bool {
-        self.state
-            .room(room)
-            .is_some_and(|r| matches!(r.kind, RoomKind::Channel { .. } | RoomKind::Group))
+        self.state.room(room).is_some_and(|r| match r.kind {
+            RoomKind::Channel { .. } => true,
+            RoomKind::Group => r.parent.is_none(),
+            _ => false,
+        })
     }
 
     /// Asks the UI to scroll to `message` and flash it.

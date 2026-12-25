@@ -167,8 +167,9 @@ fn frame(text: &str) -> Frame {
 }
 
 /// `3:::{"id":…,"status":200,"body":""}`, keys in the web client's order.
-fn ack(id: i64) -> String {
-    format!("3:::{{\"id\":{id},\"status\":200,\"body\":\"\"}}")
+fn ack(id: i64, body: &str) -> String {
+    let body = Value::from(body);
+    format!("3:::{{\"id\":{id},\"status\":200,\"body\":{body}}}")
 }
 
 fn gunzip(data: &[u8]) -> Result<Vec<u8>> {
@@ -382,6 +383,7 @@ pub async fn run(api: &Api, endpoint: &str, news_tx: &mpsc::UnboundedSender<Valu
         Ok(s) => s,
         Err(e) => return e,
     };
+    api.set_push_url(&info.surl);
     let mut seq: u64 = 1;
     let mut ping = tokio::time::interval(PING_EVERY);
     ping.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -442,8 +444,13 @@ pub async fn run(api: &Api, endpoint: &str, news_tx: &mpsc::UnboundedSender<Valu
                         }
                     }
                     Frame::Request(request) => {
+                        // A call's callbacks go to the call, not to the chats.
+                        let reply = match request["url"].as_str().filter(|u| u.contains("/callAgent/")) {
+                            Some(url) => api.deliver(url, body(&request)),
+                            None => String::new(),
+                        };
                         if let Some(id) = request["id"].as_i64()
-                            && let Err(e) = send(&mut socket, ack(id)).await
+                            && let Err(e) = send(&mut socket, ack(id, &reply)).await
                         {
                             return e;
                         }
@@ -534,7 +541,7 @@ mod tests {
         assert_eq!(frame("3:::{\"id\":5}"), Frame::Request(json!({"id": 5})));
         assert_eq!(frame("3:::not json"), Frame::Other);
         assert_eq!(frame("garbage"), Frame::Other);
-        assert_eq!(ack(5), r#"3:::{"id":5,"status":200,"body":""}"#);
+        assert_eq!(ack(5, ""), r#"3:::{"id":5,"status":200,"body":""}"#);
     }
 
     #[test]

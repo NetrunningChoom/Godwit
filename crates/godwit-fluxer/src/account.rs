@@ -466,7 +466,7 @@ impl FluxerAccount {
                 .as_array()
                 .into_iter()
                 .flatten()
-                .filter_map(godwit_discord::account::embed)
+                .filter_map(|e| godwit_discord::account::embed(e, &names))
                 .collect(),
             invites: Vec::new(),
             reactions,
@@ -833,7 +833,16 @@ impl FluxerAccount {
                             out.push(Event::EmbedsUpdated {
                                 room,
                                 id,
-                                embeds: embeds.iter().filter_map(godwit_discord::account::embed).collect(),
+                                embeds: {
+                                    let names = Names {
+                                        account: self,
+                                        guild: None,
+                                    };
+                                    embeds
+                                        .iter()
+                                        .filter_map(|e| godwit_discord::account::embed(e, &names))
+                                        .collect()
+                                },
                             });
                         }
                     }

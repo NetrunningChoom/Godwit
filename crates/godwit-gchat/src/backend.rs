@@ -11,6 +11,7 @@ use std::sync::{Arc, mpsc};
 use tokio::sync::mpsc as tmpsc;
 
 use crate::api::Api;
+use crate::cookies::Jar;
 use crate::proto;
 use crate::session::Saved;
 
@@ -83,6 +84,8 @@ pub enum Ev {
     Waiting,
     LoginFailed(String),
     SignedIn(Saved),
+    /// Google renewed some of the sign-in's cookies.
+    Renewed(Saved),
     Ready {
         me: String,
         world: Vec<proto::WorldItemLite>,
@@ -179,7 +182,7 @@ pub(crate) const PAGE: i32 = 30;
 struct Started {
     generation: u64,
     api: Arc<Api>,
-    saved: Saved,
+    cookies: Jar,
     me: String,
     own_status: proto::UserStatus,
     world: Vec<proto::WorldItemLite>,
@@ -199,6 +202,8 @@ async fn run(mut cmds: tmpsc::UnboundedReceiver<Cmd>, out: Out) {
         Arc::new(std::sync::atomic::AtomicBool::new(true)),
     );
     let mut window: Option<godwit_core::backend::SignInWindow> = None;
+    let mut cookies: Option<Jar> = None;
+    let mut renewing: Option<tokio::task::JoinHandle<()>> = None;
     // The kept sign-in starting (and retrying while unreachable).
     let mut starting: Option<tokio::task::JoinHandle<()>> = None;
     let (ready_tx, mut ready_rx) = tmpsc::unbounded_channel::<Started>();
@@ -214,6 +219,8 @@ async fn run(mut cmds: tmpsc::UnboundedReceiver<Cmd>, out: Out) {
                     api = None;
                     let (_, receiver) = tmpsc::unbounded_channel();
                     news_rx = receiver;
+                    cookies = None;
+                    if let Some(t) = renewing.take() { t.abort(); }
                 }
                 match cmd {
                     Cmd::SignIn(helper) => {
@@ -233,7 +240,7 @@ async fn run(mut cmds: tmpsc::UnboundedReceiver<Cmd>, out: Out) {
                                 Ok(Ok(line)) => match Saved::from_line(&line) {
                                     Some(saved) => {
                                         out.send(Ev::SignedIn(saved.clone()));
-                                        start(saved, out, ready, generation).await;
+                                        start(Jar::new(saved), out, ready, generation).await;
                                     }
                                     None => out.send(Ev::LoginFailed("Google's sign-in gave no Chat sign-in.".into())),
                                 },
@@ -254,8 +261,9 @@ async fn run(mut cmds: tmpsc::UnboundedReceiver<Cmd>, out: Out) {
                             t.abort();
                         }
                         let (out, ready) = (out.clone(), ready_tx.clone());
+                        let jar = Jar::new(saved);
                         starting = Some(tokio::spawn(async move {
-                            godwit_core::backend::keep_starting(|| start(saved.clone(), out.clone(), ready.clone(), generation)).await;
+                            godwit_core::backend::keep_starting(|| start(jar.clone(), out.clone(), ready.clone(), generation)).await;
                         }));
                     }
                     Cmd::History { group, before, page } => {
@@ -386,6 +394,15 @@ async fn run(mut cmds: tmpsc::UnboundedReceiver<Cmd>, out: Out) {
             }
             Some(ready) = ready_rx.recv() => {
                 if ready.generation != generation { continue; }
+                if let Some(t) = renewing.take() { t.abort(); }
+                let renew = ready.api.clone();
+                renewing = Some(tokio::spawn(async move {
+                    loop {
+                        tokio::time::sleep(crate::cookies::EVERY).await;
+                        renew.renew().await;
+                    }
+                }));
+                cookies = Some(ready.cookies.clone());
                 api = Some(ready.api);
                 chosen_ok.store(!ready.own_status.has_presence_shared() || ready.own_status.presence_shared(), std::sync::atomic::Ordering::Relaxed);
                 active.send_replace(godwit_core::activity::effective(
@@ -397,9 +414,14 @@ async fn run(mut cmds: tmpsc::UnboundedReceiver<Cmd>, out: Out) {
                 if let Some(t) = stream.take() { t.abort(); }
                 let (sender, receiver) = tmpsc::unbounded_channel();
                 news_rx = receiver;
-                stream = Some(tokio::spawn(crate::channel::run(ready.saved, sender, active.subscribe())));
+                stream = Some(tokio::spawn(crate::channel::run(ready.cookies, sender, active.subscribe())));
             }
             Some(_) = requests.join_next(), if !requests.is_empty() => {}
+            Some(saved) = async {
+                let jar = cookies.as_ref()?;
+                jar.changed().await;
+                Some(jar.saved())
+            } => out.send(Ev::Renewed(saved)),
             Some(news) = news_rx.recv(), if api.is_some() => match news {
                 crate::channel::News::Connected => out.send(Ev::StreamConnected),
                 crate::channel::News::Disconnected { signed_out: true } => out.send(Ev::Lost { signed_out: true, reason: "Google Chat signed this stream out".into() }),
@@ -409,6 +431,9 @@ async fn run(mut cmds: tmpsc::UnboundedReceiver<Cmd>, out: Out) {
         }
     }
     if let Some(t) = stream {
+        t.abort();
+    }
+    if let Some(t) = renewing {
         t.abort();
     }
     if let Some(t) = starting {
@@ -421,9 +446,11 @@ async fn run(mut cmds: tmpsc::UnboundedReceiver<Cmd>, out: Out) {
 
 /// Checks the sign-in (XSRF token, who we are) and loads the conversation
 /// list, once.
-async fn start(saved: Saved, out: Out, ready: tmpsc::UnboundedSender<Started>, generation: u64) -> Start {
+async fn start(cookies: Jar, out: Out, ready: tmpsc::UnboundedSender<Started>, generation: u64) -> Start {
     let loaded = async {
-        let api = Api::new(&saved)?;
+        let api = Api::with_jar(cookies.clone())?;
+        // First, as the kept short-lived cookies may be out of date.
+        api.renew().await;
         api.refresh().await?;
         let me = api.self_status().await?;
         let world = api.world(100).await?;
@@ -440,7 +467,7 @@ async fn start(saved: Saved, out: Out, ready: tmpsc::UnboundedSender<Started>, g
             let _ = ready.send(Started {
                 generation,
                 api: Arc::new(api),
-                saved,
+                cookies,
                 me,
                 own_status,
                 world,

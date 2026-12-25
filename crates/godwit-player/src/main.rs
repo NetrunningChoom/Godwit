@@ -328,8 +328,20 @@ fn run_helper(args: &[String]) -> ! {
         true
     });
     // Fullscreen can't happen inside a message: ask the app to pop it out.
-    web.connect_enter_fullscreen(move |_| {
+    // WebKit fullscreens the page even when this returns true, and leaving
+    // that would tell the app nothing, so the page is taken straight out.
+    web.connect_enter_fullscreen(move |web| {
         let _ = outgoing.send((b'X', String::new()));
+        let web = web.clone();
+        gtk::glib::timeout_add_local_once(std::time::Duration::from_millis(100), move || {
+            web.evaluate_javascript(
+                "document.exitFullscreen()",
+                None,
+                None,
+                gtk::gio::Cancellable::NONE,
+                |_| {},
+            );
+        });
         true
     });
     if sandboxed {

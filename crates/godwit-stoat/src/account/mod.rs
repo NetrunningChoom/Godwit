@@ -19,7 +19,7 @@ mod sign_in;
 
 use crate::backend::{
     ChannelCmd, EmojiCmd, MediaCmd, MemberCmd, MessageCmd, PeopleCmd, RoleCmd, RoleEditCmd, ServerCmd, SessionCmd,
-    SettingsCmd, VoiceCmd as VoiceCommand, WebhookCmd, WebhookEditCmd,
+    SettingsCmd, VoiceAuth, VoiceCmd as VoiceCommand, WebhookCmd, WebhookEditCmd,
 };
 use std::collections::HashMap;
 use std::sync::{Arc, mpsc};
@@ -116,6 +116,10 @@ pub struct StoatAccount {
     offline: bool,
     /// Microphone processing, devices and volumes for calls.
     pub voice_settings: VoiceSettings,
+    /// The call the server last dropped, and when.
+    dropped_call: Option<(String, std::time::Instant)>,
+    /// A move's new channel and what joins it, until the core asks to join.
+    moved_call: Option<(String, VoiceAuth)>,
     /// Our call as LiveKit reports it.
     call: Option<LiveCall>,
     next_call: u64,
@@ -165,6 +169,10 @@ enum EmojiChange {
 
 /// Servers over this many members only fetch who's online, as officially.
 const LARGE_SERVER: u64 = 1000;
+
+/// How long after the server dropped our call a move still picks it up:
+/// Stoat takes us out of the old room just before telling us the new one.
+const MOVE_GRACE: Duration = Duration::from_secs(10);
 
 /// The call we're in, as the voice backend reports it.
 struct LiveCall {
@@ -539,6 +547,8 @@ impl StoatAccount {
             notifications: true,
             offline: false,
             voice_settings: VoiceSettings::default(),
+            dropped_call: None,
+            moved_call: None,
             call: None,
             next_call: 0,
             occupants: HashMap::new(),
@@ -598,6 +608,8 @@ impl StoatAccount {
             notifications: false,
             offline: false,
             voice_settings: VoiceSettings::default(),
+            dropped_call: None,
+            moved_call: None,
             call: None,
             next_call: 0,
             occupants: HashMap::new(),
@@ -791,6 +803,8 @@ mod tests {
             notifications: false,
             offline: false,
             voice_settings: VoiceSettings::default(),
+            dropped_call: None,
+            moved_call: None,
             call: None,
             next_call: 0,
             occupants: HashMap::new(),
@@ -1770,6 +1784,37 @@ mod tests {
         tx.send(Ev::Error("HTTP 401: invalid credentials".into())).unwrap();
         b.poll();
         assert!(matches!(b.status(), Status::SignedOut { error: Some(_) }));
+    }
+
+    #[test]
+    fn a_move_is_followed_only_from_the_call_we_were_in() {
+        let (mut a, _, mut cmds, _) = connected();
+        a.config = serde_json::from_value(serde_json::json!({
+            "ws": "wss://x",
+            "features": {
+                "autumn": { "url": "https://x" },
+                "livekit": { "nodes": [{ "name": "eu", "public_url": "wss://eu" }] }
+            }
+        }))
+        .ok();
+        assert!(a.config.is_some());
+        let _ = (cmds.try_recv(), cmds.try_recv());
+        let event = serde_json::json!({ "node": "eu", "from": "D", "to": "D", "token": "t" });
+
+        let mut out = Vec::new();
+        a.follow_voice_move(&event, &mut out);
+        assert!(out.is_empty(), "not in that call");
+
+        a.run(Command::JoinCall { room: room("D") });
+        let _ = cmds.try_recv();
+        a.follow_voice_move(&event, &mut out);
+        assert!(matches!(out.as_slice(), [Event::CallMoved { .. }]));
+
+        a.run(Command::JoinCall { room: room("D") });
+        assert!(matches!(
+            cmds.try_recv(),
+            Ok(Cmd::Voice(VoiceCommand::JoinVoice { auth: Some(auth), .. })) if auth.url == "wss://eu"
+        ));
     }
 
     #[test]

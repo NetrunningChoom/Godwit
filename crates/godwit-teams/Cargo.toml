@@ -11,6 +11,9 @@ license.workspace = true
 [dependencies]
 godwit-core.workspace = true
 godwit-secrets.workspace = true
+# Calls: the audio chain, video decoding and the peer connection.
+godwit-voice.workspace = true
+teams-sdp = { path = "../../vendor/teams-sdp" }
 anyhow.workspace = true
 base64 = "0.22"
 chrono.workspace = true

@@ -397,10 +397,11 @@ impl AppState {
     }
 
     /// Rooms outside any server (DMs, groups, notes), in their order.
+    /// Their threads aren't chats of their own.
     pub fn direct_rooms(&self) -> impl Iterator<Item = &Arc<Room>> {
         self.rooms
             .iter()
-            .filter(|r| !matches!(r.kind, RoomKind::Channel { .. }))
+            .filter(|r| r.parent.is_none() && !matches!(r.kind, RoomKind::Channel { .. }))
     }
 
     /// When we last talked with each person we have a DM with (Unix ms),

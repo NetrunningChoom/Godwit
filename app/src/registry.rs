@@ -386,10 +386,8 @@ impl Account for DiscordAccount {
             _ => LoginView::default(),
         }
     }
-    /// Discord offers QR and password sign-in on the same form.
-    fn begin_sign_in(&mut self, _helper: Option<PathBuf>) {
-        self.link();
-    }
+    // No `begin_sign_in`: QR sign-in is broken (docs/discord.md), so no
+    // code is asked for and the password form is all there is.
     fn log_in(&mut self, user: String, password: String) {
         DiscordAccount::password_login(self, user, password);
     }
@@ -448,6 +446,9 @@ impl Account for FluxerAccount {
 }
 
 impl Account for TeamsAccount {
+    fn set_voice_settings(&mut self, settings: VoiceSettings) {
+        TeamsAccount::set_voice_settings(self, settings);
+    }
     fn slot(&self) -> u32 {
         TeamsAccount::slot(self)
     }

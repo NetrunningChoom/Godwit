@@ -32,6 +32,9 @@ impl TeamsAccount {
                 match result {
                     Ok(v) => {
                         let page = v["messages"].as_array().cloned().unwrap_or_default();
+                        for m in &page {
+                            self.note_call(&conversation, m);
+                        }
                         let mut messages: Vec<Message> =
                             page.iter().filter_map(|m| self.message_in(&conversation, m)).collect();
                         self.sync_rooms(out);
@@ -420,6 +423,19 @@ impl TeamsAccount {
             | Command::LoadModerationLog { .. }
             | Command::SetServerEventInterest { .. } => {}
             Command::LoadServerProfile { .. } | Command::SaveServerProfile { .. } => {}
+            Command::JoinCall { room } => {
+                if let Some(join) = self.join(&room.raw) {
+                    self.next_call = self.next_call.wrapping_add(1);
+                    self.call = Some((self.next_call, room));
+                    self.net.send(Cmd::Call {
+                        call: self.next_call,
+                        join: Box::new(join),
+                    });
+                }
+            }
+            Command::LeaveCall => self.net.send(Cmd::CallCmd(CallCmd::Leave)),
+            Command::SetMuted(muted) => self.net.send(Cmd::CallCmd(CallCmd::Muted(muted))),
+            Command::SetDeafened(deafened) => self.net.send(Cmd::CallCmd(CallCmd::Deafened(deafened))),
             // Teams has no separate ignore operation.
             Command::IgnoreUser { .. } | Command::UnignoreUser { .. } => {}
             _ => {}

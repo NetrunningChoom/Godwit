@@ -314,7 +314,7 @@ export component ManagementDialogs inherits Rectangle {
     }
     if root.confirm-log-out > -2: ConfirmDialog {
         title: "Sign out?";
-        message: "This ends the sign-in at the network too. To use the account here again, you'll sign in again (a new QR code for Discord and Steam).";
+        message: "This ends the sign-in at the network too. To use the account here again, you'll sign in again.";
         confirm-text: "Sign out";
         danger: true;
         cancelled => { root.confirm-log-out = -2; }

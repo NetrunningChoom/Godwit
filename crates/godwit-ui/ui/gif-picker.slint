@@ -234,6 +234,7 @@ export component GifPicker inherits Rectangle {
                     if i * 2 + j < Gifs.tiles.length && tile.title != "": Rectangle {
                         background: Theme.scrim-half;
                         Text {
+                            width: parent.width - 12px;
                             text: tile.title;
                             color: Theme.on-media;
                             font-weight: 600;

@@ -918,6 +918,15 @@ impl GChatAccount {
                 }
                 self.status = Status::Connecting;
             }
+            Ev::Renewed(saved) => {
+                // Not after a sign-out, which this would undo.
+                if !matches!(self.status, Status::SignedOut { .. }) {
+                    crate::media::configure(&self.media, &saved);
+                    if self.persist {
+                        session::save(self.slot, &saved);
+                    }
+                }
+            }
             Ev::Ready { me, world } => self.ready(me, world, out),
             Ev::History { group, result } => {
                 self.history_pending.remove(&group);

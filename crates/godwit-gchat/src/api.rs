@@ -16,10 +16,9 @@ use reqwest::Client;
 use reqwest::header::{self, HeaderValue};
 
 use crate::proto;
-use crate::session::Saved;
 
 /// The name requests carry in the network layer's log.
-const NET: &str = "gchat";
+pub(crate) const NET: &str = "gchat";
 
 /// How the network layer treats an API endpoint: listing, getting and
 /// catching up only read (guarded against repeating), the rest write.
@@ -62,7 +61,7 @@ pub fn signed_out(e: &anyhow::Error) -> bool {
 /// A signed-in connection to the API.
 pub struct Api {
     http: Client,
-    cookies: HeaderValue,
+    cookies: crate::cookies::Jar,
     xsrf: std::sync::Mutex<Option<String>>,
     request: std::sync::atomic::AtomicU64,
     /// A rate-limit answer's wait: no request goes before it.
@@ -73,10 +72,12 @@ pub struct Api {
 }
 
 impl Api {
-    pub fn new(saved: &Saved) -> Result<Self> {
+    pub fn new(saved: &crate::session::Saved) -> Result<Self> {
+        Self::with_jar(crate::cookies::Jar::new(saved.clone()))
+    }
+
+    pub(crate) fn with_jar(cookies: crate::cookies::Jar) -> Result<Self> {
         let _ = rustls::crypto::ring::default_provider().install_default();
-        let mut cookies = HeaderValue::from_str(&crate::auth::cookie_header(saved)).context("unusable cookies")?;
-        cookies.set_sensitive(true);
         let mut headers = header::HeaderMap::new();
         headers.insert(header::USER_AGENT, HeaderValue::from_static(USER_AGENT));
         let http = Client::builder()
@@ -96,6 +97,14 @@ impl Api {
         })
     }
 
+    /// Renews the sign-in's short-lived cookies.
+    pub async fn renew(&self) {
+        if let Err(e) = self.cookies.rotate(&self.http).await {
+            // Only the request's own failure: no cookie is ever in it.
+            eprintln!("note: Google Chat: {e:#}");
+        }
+    }
+
     /// Fetches the page's XSRF token (`SMqcke` in its `WIZ_global_data`);
     /// fails as signed out when Google sends its sign-in page instead.
     pub async fn refresh(&self) -> Result<()> {
@@ -109,11 +118,13 @@ impl Api {
         let request = self
             .http
             .get(url)
-            .header(header::COOKIE, self.cookies.clone())
+            .header(header::COOKIE, self.cookies.header())
             .header(header::REFERER, "https://mail.google.com/");
         let body = godwit_core::net::stream(NET, godwit_core::net::Class::Auth, request)
             .await
-            .context("loading Chat")?
+            .context("loading Chat")?;
+        self.cookies.absorb(body.headers());
+        let body = body
             .error_for_status()
             .context("loading Chat")?
             .text()
@@ -183,7 +194,7 @@ impl Api {
         let mut req = self
             .http
             .post(url)
-            .header(header::COOKIE, self.cookies.clone())
+            .header(header::COOKIE, self.cookies.header())
             .header(header::CONTENT_TYPE, "application/x-protobuf")
             .header("x-goog-encode-response-if-executable", "base64")
             .body(request.write_to_bytes()?);
@@ -199,6 +210,7 @@ impl Api {
         let answer = godwit_core::net::fetch_with(NET, class, req, &["c"])
             .await
             .with_context(|| endpoint.to_string())?;
+        self.cookies.absorb(&answer.headers);
         let status = answer.status;
         if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
             let wait = godwit_core::backend::retry_after(answer.header(header::RETRY_AFTER), Duration::from_secs(60));
@@ -530,7 +542,7 @@ impl Api {
         let mut request = client
             .post("https://chat.google.com/uploads")
             .query(&[("group_id", group)])
-            .header(header::COOKIE, self.cookies.clone())
+            .header(header::COOKIE, self.cookies.header())
             .header("x-goog-upload-protocol", "resumable")
             .header("x-goog-upload-command", "start")
             .header("x-goog-upload-content-length", bytes.len().to_string())
@@ -561,7 +573,7 @@ impl Api {
         }
         let answer = client
             .put(url)
-            .header(header::COOKIE, self.cookies.clone())
+            .header(header::COOKIE, self.cookies.header())
             .header("x-goog-upload-command", "upload, finalize")
             .header("x-goog-upload-protocol", "resumable")
             .header("x-goog-upload-offset", "0")
@@ -761,7 +773,7 @@ mod tests {
     #[tokio::test]
     async fn a_write_does_not_wait_for_the_read_under_way() {
         use godwit_core::net::Class;
-        let api = Api::new(&Saved { cookies: Vec::new() }).unwrap();
+        let api = Api::new(&crate::session::Saved { cookies: Vec::new() }).unwrap();
         let reading = api.turn(Class::Read).await;
         assert!(reading.is_some());
         let soon = Duration::from_millis(50);

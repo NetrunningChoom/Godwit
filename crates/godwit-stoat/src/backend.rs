@@ -68,11 +68,20 @@ pub enum AutoDeleteCmd {
     AutoDeleteWake(Duration),
 }
 
+/// Where a call connects and what lets it in (`join_call`'s answer).
+#[derive(serde::Deserialize)]
+pub struct VoiceAuth {
+    pub token: String,
+    pub url: String,
+}
+
 pub enum VoiceCmd {
     JoinVoice {
         generation: u64,
         channel: String,
         settings: Box<godwit_voice::call::VoiceSettings>,
+        /// Already given by the server (we were moved): no `join_call`.
+        auth: Option<VoiceAuth>,
     },
     Voice(godwit_voice::call::VoiceCmd),
     ListAudioDevices,
@@ -1302,6 +1311,7 @@ impl Backend {
                 channel,
                 generation,
                 settings,
+                auth,
             } => {
                 use godwit_voice::call::{self, VoiceCmd};
                 // Only one call at a time: leave the current one first.
@@ -1323,15 +1333,13 @@ impl Backend {
                     .unwrap_or_default();
                 let voice_node = voice_node.clone();
                 tokio::spawn(async move {
-                    #[derive(serde::Deserialize)]
-                    struct Joined {
-                        token: String,
-                        url: String,
-                    }
-                    let result: Result<Joined, _> = tokio::select! {
+                    let result: Result<VoiceAuth, _> = tokio::select! {
                         biased;
                         _ = cancelled => return,
                         result = async {
+                    if let Some(auth) = auth {
+                        return Ok(auth);
+                    }
                     // Server calls must name a node; pick it once per session.
                     let node = {
                         let mut cached = voice_node.lock().await;

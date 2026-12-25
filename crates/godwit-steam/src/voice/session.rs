@@ -273,6 +273,8 @@ impl Call {
                     diag("call: media path (ICE) connected");
                     self.ice_up = true;
                 }
+                // Steam's calls are voice only.
+                Step::Peer(PeerEvent::Video { .. }) => {}
                 Step::Peer(PeerEvent::Lost) => {
                     diag("call: media path (ICE) failed or closed");
                     return Err(Some(if self.phase == Phase::Live {

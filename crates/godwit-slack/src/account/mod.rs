@@ -116,6 +116,13 @@ const FOLLOWED: usize = 500;
 const THREADS_SHOWN: usize = 10;
 
 /// A thread's name: its first post's first line, shortened.
+/// A thread's opening text on one line: it's a subtitle in lists, where more
+/// lines draw over the rows below.
+fn thread_preview(plain: &str) -> String {
+    let words: Vec<&str> = plain.split_whitespace().collect();
+    words.join(" ").chars().take(200).collect()
+}
+
 fn thread_name(plain: &str) -> String {
     let line = plain.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or_default();
     let mut name: String = line.chars().take(40).collect();
@@ -646,10 +653,11 @@ mod tests {
         );
         let thread = a.thread_room("T1", "D1", "1700000002.000100").unwrap();
         assert!(
-            matches!(&thread.kind, RoomKind::Channel { server } if &*server.raw == "T1"),
-            "the DM thread opens in its workspace, not as a DM: {:?}",
+            matches!(thread.kind, RoomKind::Group),
+            "not in the workspace: {:?}",
             thread.kind
         );
+        assert_eq!(thread.parent.as_deref(), Some("T1:D1"));
         out.clear();
         a.news(
             "T1",
@@ -661,13 +669,22 @@ mod tests {
                 .any(|e| matches!(e, Event::MessageAdded { room, .. } if &*room.raw == "T1:G1:1700000003.000100")),
             "{out:?}"
         );
+        assert!(matches!(
+            a.thread_room("T1", "G1", "1700000003.000100").unwrap().kind,
+            RoomKind::Group
+        ));
         assert!(
-            matches!(
-                a.thread_room("T1", "G1", "1700000003.000100").unwrap().kind,
-                RoomKind::Channel { .. }
-            ),
-            "the group DM thread opens in its workspace too"
+            a.servers()
+                .iter()
+                .flat_map(|s| s.rooms())
+                .all(|r| !r.raw.starts_with("T1:D1:") && !r.raw.starts_with("T1:G1:")),
+            "no DM thread is listed in the workspace"
         );
+    }
+
+    #[test]
+    fn a_thread_preview_is_one_line() {
+        assert_eq!(thread_preview("one\n\n  two\tthree "), "one two three");
     }
 
     #[test]

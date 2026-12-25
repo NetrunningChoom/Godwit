@@ -629,33 +629,24 @@ impl Application {
             Action::ShowPeople => self.show_page(super::Page::People),
             Action::ShowActive => self.show_page(super::Page::Active),
             Action::ShowNotifications => self.show_page(super::Page::Notifications),
-            Action::ShowThreads => {
-                if let Some(server) = self
-                    .state
-                    .selected_server
-                    .clone()
-                    .filter(|s| s.account.network.thread_style() == crate::network::ThreadStyle::Panel)
-                {
-                    let mut effects = self.show_page(super::Page::Threads);
-                    self.state.showing_threads = true;
-                    self.state.selected = None;
-                    self.state.selected_server = Some(server.clone());
-                    effects.push(Effect::Backend {
-                        account: server.account.clone(),
-                        command: Command::LoadThreads { server, more: false },
-                    });
-                    effects
-                } else {
-                    Vec::new()
+            // A workspace's Threads, or (without one) Home's: every
+            // workspace's are loaded, and the DMs' among them listed.
+            Action::ShowThreads(server) => {
+                let servers = self.thread_servers(server.as_ref());
+                if servers.is_empty() {
+                    return Vec::new();
                 }
+                let mut effects = self.show_page(super::Page::Threads);
+                self.state.showing_threads = true;
+                self.state.selected = None;
+                self.state.selected_server = server;
+                effects.extend(load_threads(servers, false));
+                effects
             }
-            Action::LoadMoreThreads => match self.state.selected_server.clone() {
-                Some(server) if self.state.showing_threads => vec![Effect::Backend {
-                    account: server.account.clone(),
-                    command: Command::LoadThreads { server, more: true },
-                }],
-                _ => Vec::new(),
-            },
+            Action::LoadMoreThreads if self.state.showing_threads => {
+                load_threads(self.thread_servers(self.state.selected_server.as_ref()), true)
+            }
+            Action::LoadMoreThreads => Vec::new(),
             Action::SplitIdentity(user) => self.dispatch_split_identity(user),
             Action::LinkFrom(user) => self.dispatch_link_from(user),
             Action::SetNudges { contact, on } => {
@@ -1234,4 +1225,14 @@ impl Application {
             command: Command::LoadModerationLog { server, before: None },
         }]
     }
+}
+
+fn load_threads(servers: Vec<ServerId>, more: bool) -> Vec<Effect> {
+    servers
+        .into_iter()
+        .map(|server| Effect::Backend {
+            account: server.account.clone(),
+            command: Command::LoadThreads { server, more },
+        })
+        .collect()
 }

@@ -8,6 +8,7 @@ import { ScrollView } from "std-widgets.slint";
 
 export component Threads inherits Rectangle {
     in property <[ThreadItem]> items;
+    in property <bool> home;
     callback open(int);
     callback refresh();
     // Scrolled near the end: the network fetches the next older page.
@@ -20,7 +21,7 @@ export component Threads inherits Rectangle {
             Text { text: "Threads"; color: Theme.on-surface; font-size: Theme.text-xl; font-weight: 600; vertical-alignment: center; horizontal-stretch: 1; }
             Button { text: "Refresh"; clicked => { root.refresh(); } }
         }
-        Text { text: "Recent followed threads across this workspace"; color: Theme.on-surface-variant; }
+        Text { text: root.home ? "Threads in your direct messages" : "Recent followed threads across this workspace"; color: Theme.on-surface-variant; }
         if root.items.length == 0: EmptyState {
             text: "Your followed threads will appear here.";
         }
@@ -36,6 +37,7 @@ export component Threads inherits Rectangle {
                 spacing: Theme.gap-sm;
                 for item[i] in root.items: Rectangle {
                     height: 112px;
+                    clip: true;
                     border-radius: Theme.radius-sm;
                     background: touch.has-hover ? Theme.surface-high : Theme.surface;
                     touch := TouchArea { mouse-cursor: pointer; clicked => { root.open(i); } }

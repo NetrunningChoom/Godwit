@@ -27,6 +27,9 @@ pub const SPACES_SCOPE: &str = "https://api.spaces.skype.com/.default openid pro
 /// The presence service, as a v2 scope (purple-teams' `teams_oauth_refresh_services`).
 pub const PRESENCE_SCOPE: &str = "https://presence.teams.microsoft.com/.default openid profile offline_access";
 pub const CSA_SCOPE: &str = "https://chatsvcagg.teams.microsoft.com/.default openid profile offline_access";
+/// The calling services (rusty-teams, MIT, `crates/session/src/scope.rs`:
+/// https://github.com/danieldaeschle/rusty-teams).
+pub const CALLING_SCOPE: &str = "https://ic3.teams.office.com/.default openid profile offline_access";
 /// Any work or school tenant.
 pub const TENANT: &str = "organizations";
 const LOGIN: &str = "https://login.microsoftonline.com";

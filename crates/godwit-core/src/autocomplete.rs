@@ -125,7 +125,7 @@ pub fn matches<'a>(candidates: &'a [Candidate], query: &str, limit: usize) -> Ve
         })
         .collect();
     found.sort_by_key(|(rank, index, _)| (*rank, *index));
-    found.into_iter().take(limit.min(8)).map(|(_, _, c)| c).collect()
+    found.into_iter().take(limit).map(|(_, _, c)| c).collect()
 }
 
 /// Replaces the trigger span and returns the new text and UTF-8 cursor offset.
@@ -174,7 +174,8 @@ mod tests {
             name: n.into(),
             detail: Arc::from(""),
         });
-        let got = matches(&candidates, "al", 20);
+        assert_eq!(matches(&candidates, "al", 20).len(), 9);
+        let got = matches(&candidates, "al", 8);
         assert_eq!(got.len(), 8);
         assert_eq!(got[0].name.as_ref(), "al");
         assert_eq!(got[1].name.as_ref(), "alphabet");

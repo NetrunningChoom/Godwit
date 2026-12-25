@@ -269,7 +269,8 @@ enum NavigationTarget {
     Notifications,
     /// Games in common, on that account (who was picked isn't kept).
     Games(AccountId),
-    Threads,
+    /// A workspace's, or Home's.
+    Threads(Option<ServerId>),
     ServerEvents(ServerId),
 }
 
@@ -741,7 +742,7 @@ impl Shell {
                     | Action::ShowPeople
                     | Action::ShowActive
                     | Action::ShowNotifications
-                    | Action::ShowThreads
+                    | Action::ShowThreads(_)
                     | Action::OpenServerEvents(_)
                     | Action::OpenGamesInCommon { .. }
             )
@@ -858,7 +859,7 @@ impl Shell {
     fn navigation_current(&self) -> Option<NavigationTarget> {
         let state = self.app.state();
         if state.showing_threads {
-            Some(NavigationTarget::Threads)
+            Some(NavigationTarget::Threads(state.selected_server.clone()))
         } else if let Some(server) = state.showing_server_events.as_ref() {
             Some(NavigationTarget::ServerEvents(server.clone()))
         } else if state.showing_active {
@@ -912,7 +913,7 @@ impl Shell {
                         with: Vec::new(),
                     };
                 }
-                NavigationTarget::Threads => break Action::ShowThreads,
+                NavigationTarget::Threads(server) => break Action::ShowThreads(server),
                 NavigationTarget::ServerEvents(server) => break Action::OpenServerEvents(server),
             }
         };

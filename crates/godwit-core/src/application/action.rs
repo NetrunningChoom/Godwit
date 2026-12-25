@@ -305,7 +305,7 @@ pub enum Action {
     /// Show Notifications: every alert, newest first, across networks.
     ShowNotifications,
     /// Recent subscribed threads in the selected Slack workspace.
-    ShowThreads,
+    ShowThreads(Option<ServerId>),
     /// The Threads page scrolled near its end: fetch the next page.
     LoadMoreThreads,
     /// "These two aren't the same person": stop suggesting the link.

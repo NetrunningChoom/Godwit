@@ -49,6 +49,8 @@ pub struct Tokens {
     pub csa: Option<String>,
     /// For `presence.teams.microsoft.com`, once fetched.
     pub presence: Option<String>,
+    /// For the calling services, once fetched.
+    pub calling: Option<String>,
 }
 
 pub struct Api {
@@ -62,6 +64,10 @@ pub struct Api {
     pace: Mutex<Instant>,
     followed: tokio::sync::watch::Sender<Vec<String>>,
     active: std::sync::atomic::AtomicBool,
+    /// The push connection's address, while it's up.
+    push_url: RwLock<Option<String>>,
+    /// The call under way, which callbacks go to.
+    call: RwLock<Option<crate::calls::Hook>>,
 }
 
 /// A refusal, in the service's own words where it gives any.
@@ -155,6 +161,7 @@ impl Api {
                 access: access.clone(),
                 csa: None,
                 presence: None,
+                calling: None,
             },
         );
         Self {
@@ -167,11 +174,14 @@ impl Api {
                 access,
                 csa: None,
                 presence: None,
+                calling: None,
             }),
             endpoint,
             pace: Mutex::new(Instant::now()),
             followed: tokio::sync::watch::Sender::new(Vec::new()),
             active: std::sync::atomic::AtomicBool::new(true),
+            push_url: RwLock::new(None),
+            call: RwLock::new(None),
         }
     }
 
@@ -190,6 +200,48 @@ impl Api {
         let mut tokens = self.tokens.write().unwrap_or_else(std::sync::PoisonError::into_inner);
         f(&mut tokens);
         crate::media::configure(&self.media, &tokens);
+    }
+
+    pub fn push_url(&self) -> Option<String> {
+        self.push_url
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    pub fn set_push_url(&self, url: &str) {
+        *self.push_url.write().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(url.to_owned());
+    }
+
+    pub fn set_call(&self, hook: crate::calls::Hook) {
+        *self.call.write().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(hook);
+    }
+
+    /// Stops callbacks to call `id`, unless a newer call took its place.
+    pub fn end_call(&self, id: &str) {
+        let mut call = self.call.write().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if call.as_ref().is_some_and(|hook| hook.call_id == id) {
+            *call = None;
+        }
+    }
+
+    /// Hands a callback to the call it belongs to; returns what our
+    /// acknowledgement of it should carry.
+    pub fn deliver(&self, url: &str, body: Option<Value>) -> String {
+        let call = self.call.read().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let (Some(hook), Some((id, event))) = (call.as_ref(), crate::calls::signal::callback(url)) else {
+            return String::new();
+        };
+        if id != hook.call_id {
+            return String::new();
+        }
+        let reply = if event == "call/acceptance" {
+            hook.reply.clone()
+        } else {
+            String::new()
+        };
+        let _ = hook.news.send((event, body.unwrap_or_default()));
+        reply
     }
 
     pub fn endpoint(&self) -> &str {

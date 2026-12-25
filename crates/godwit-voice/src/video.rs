@@ -131,12 +131,21 @@ pub fn watch(
     sid: String,
     repaint: Arc<dyn Fn() + Send + Sync>,
 ) -> tokio::task::JoinHandle<()> {
+    watch_rtc(track.rtc_track(), sid, repaint)
+}
+
+/// [`watch`] for a track of a peer connection outside LiveKit's rooms.
+pub fn watch_rtc(
+    track: livekit::webrtc::video_track::RtcVideoTrack,
+    sid: String,
+    repaint: Arc<dyn Fn() + Send + Sync>,
+) -> tokio::task::JoinHandle<()> {
     use futures_util::StreamExt;
     // Own the slot before spawning, so even an abort before the first poll
     // releases it. A new subscription immediately replaces an older owner.
     let owner = RemoteOwner::new(sid);
     tokio::spawn(async move {
-        let mut stream = NativeVideoStream::new(track.rtc_track());
+        let mut stream = NativeVideoStream::new(track);
         let mut last = Instant::now() - Duration::from_secs(1);
         while let Some(frame) = stream.next().await {
             if !owner.is_current(&lock(&REMOTE_OWNERS)) {

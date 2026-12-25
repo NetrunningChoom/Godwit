@@ -117,7 +117,9 @@ impl DiscordAccount {
                         answer["webauthn"] == true,
                     );
                     if webauthn && !totp && !sms && !backup {
-                        self.status = Status::SignedOut { error: Some("This account only allows a security key, which Godwit can't use yet. Sign in with the QR code.".into()) };
+                        self.status = Status::SignedOut {
+                            error: Some("This account only allows a security key, which Godwit can't use yet.".into()),
+                        };
                     } else {
                         let hint = if totp {
                             "Enter the 6-digit code from your authenticator app, or an 8-digit backup code.".to_owned()
@@ -394,7 +396,10 @@ impl DiscordAccount {
                     // fields that came are applied on their own and the
                     // shown message keeps the rest.
                     let id = godwit_core::ids::MessageId(id.into());
-                    if let Some(text) = d["content"].as_str() {
+                    // A Components V2 message's text isn't its (empty) content.
+                    if let Some(text) = d["content"].as_str()
+                        && d["flags"].as_u64().unwrap_or_default() & super::messages::IS_COMPONENTS_V2 == 0
+                    {
                         let guild = d["guild_id"]
                             .as_str()
                             .map(str::to_owned)
@@ -412,7 +417,10 @@ impl DiscordAccount {
                         out.push(Event::EmbedsUpdated {
                             room,
                             id,
-                            embeds: embeds.iter().filter_map(super::embed).collect(),
+                            embeds: {
+                                let names = self.names(None);
+                                embeds.iter().filter_map(|e| super::embed(e, &names)).collect()
+                            },
                         });
                     }
                 }
