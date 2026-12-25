@@ -1178,6 +1178,7 @@ impl Shell {
             .filter(|a| a.connecting())
             .map(|a| a.network())
             .collect();
+        self.presenter.sign_in.clone_from(&self.settings.sign_in_needed);
         // A call or a video ended: what it decoded and buffered was freed, but
         // glibc keeps freed memory; hand it back (measured: 211 MB stayed
         // after a call with a stream, 2026-11-04).

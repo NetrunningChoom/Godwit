@@ -345,7 +345,7 @@ impl Shell {
             view::RailRow::Account(_)
             | view::RailRow::Folder(..)
             | view::RailRow::Pending(_)
-            | view::RailRow::SignIn(_) => None,
+            | view::RailRow::SignIn(..) => None,
         }
     }
 
@@ -875,7 +875,7 @@ impl Shell {
             view::RailRow::Server(_)
             | view::RailRow::Folder(..)
             | view::RailRow::Pending(_)
-            | view::RailRow::SignIn(_) => None,
+            | view::RailRow::SignIn(..) => None,
         }) else {
             return;
         };

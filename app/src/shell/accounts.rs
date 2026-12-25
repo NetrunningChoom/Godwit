@@ -377,11 +377,23 @@ impl Shell {
         self.refresh(ui);
     }
 
+    /// Drops an account its network signed out (rail row `row`): no longer
+    /// asked to sign in again, and gone from every profile.
+    pub fn forget_sign_in(&mut self, ui: &AppWindow, row: usize) {
+        let Some(view::RailRow::SignIn(_, key)) = self.presenter.server_rows.get(row).cloned() else {
+            return;
+        };
+        self.settings.sign_in_needed.retain(|n| n.account != key);
+        self.settings.forget_account(&key);
+        self.save_settings();
+        self.refresh(ui);
+    }
+
     /// An account's rail row was clicked: its section collapses (its
     /// servers hide, its badge stays) or expands again; remembered.
     pub fn toggle_account(&mut self, ui: &AppWindow, row: usize) {
         // An account its network signed out: straight to signing in again.
-        if let Some(view::RailRow::SignIn(network)) = self.presenter.server_rows.get(row).cloned() {
+        if let Some(view::RailRow::SignIn(network, _)) = self.presenter.server_rows.get(row).cloned() {
             self.add_account(ui);
             if let Some(i) = view::ACCOUNT_NETWORKS.iter().position(|n| *n == network) {
                 self.pick_network(ui, i32::try_from(i).unwrap_or(0));

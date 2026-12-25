@@ -14,8 +14,9 @@ pub enum RailRow {
     Folder(AccountId, Arc<str>),
     /// A kept sign-in still connecting (see `NetworkAccount::connecting`).
     Pending(godwit_core::network::Network),
-    /// An account its network signed out: sign in again (its network).
-    SignIn(godwit_core::network::Network),
+    /// An account its network signed out: sign in again (its network, and
+    /// its key in `Settings::sign_in_needed`).
+    SignIn(godwit_core::network::Network, String),
 }
 
 /// Home's selectable row may stand for a notes room that has not been
@@ -265,7 +266,7 @@ pub fn servers(
             sign_in: true,
             ..ServerItem::default()
         });
-        ids.push(RailRow::SignIn(network));
+        ids.push(RailRow::SignIn(network, needed.account.clone()));
     }
     (rows, ids)
 }
@@ -1048,7 +1049,7 @@ mod rail_tests {
         let last = rows.last().unwrap();
         assert!(last.account && last.sign_in && !last.pending);
         assert!(last.name.contains("sign-in needed") && last.name.contains("Your session ended"));
-        assert_eq!(ids.last(), Some(&RailRow::SignIn(Network::Slack)));
+        assert_eq!(ids.last(), Some(&RailRow::SignIn(Network::Slack, "slack:T:U".into())));
     }
 
     #[test]

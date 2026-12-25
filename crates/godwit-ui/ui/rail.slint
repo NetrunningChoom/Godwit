@@ -142,6 +142,8 @@ export component Rail inherits Rectangle {
     // section, a right-click opens its profile (status, presence).
     callback toggle-account(int);
     callback open-account(int);
+    // An account its network signed out: dropped instead of signed in again.
+    callback forget-sign-in(int);
     callback select-home();
     callback select-server(int);
     // A folder's row: open or close it.
@@ -277,7 +279,11 @@ export component Rail inherits Rectangle {
                             }
                         }
                         context => {
-                            if item.account {
+                            if item.sign-in {
+                                root.menu-row = i;
+                                root.menu-y = self.absolute-position.y - root.absolute-position.y;
+                                sign-in-menu.show();
+                            } else if item.account {
                                 root.open-account(i);
                             } else if item.folder {
                                 root.menu-row = i;
@@ -407,6 +413,19 @@ export component Rail inherits Rectangle {
             if root.menu-can-report: MenuRow { glyph: Icons.error; label: "Report server"; danger: true; clicked => { root.server-report(); } }
             if root.menu-can-leave && !root.menu-can-report: MenuDivider { }
             if root.menu-can-leave: MenuRow { glyph: Icons.logout; label: "Leave server"; danger: true; clicked => { root.server-leave(); } }
+        }
+    }
+    sign-in-menu := PopupWindow {
+        x: MenuPlace.fit-x(root.width - 4px, 200px, root.absolute-position.x);
+        y: MenuPlace.fit-y(root.menu-y, MenuPlace.rows-h(2, 1), root.absolute-position.y);
+        width: 200px;
+        MenuPanel {
+            width: parent.width;
+            menu-max-height: MenuPlace.limit();
+            dismissed => { sign-in-menu.close(); }
+            MenuRow { glyph: Icons.logout; label: "Sign in again"; clicked => { root.toggle-account(root.menu-row); } }
+            MenuDivider { }
+            MenuRow { glyph: Icons.close; label: "Remove account"; danger: true; clicked => { root.forget-sign-in(root.menu-row); } }
         }
     }
     profile-menu := PopupWindow {

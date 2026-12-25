@@ -958,6 +958,7 @@ export component AppWindow inherits Window {
     callback select-server(int);
     // A rail account row was right-clicked (its row in `servers`): its profile.
     callback open-account(int);
+    callback forget-sign-in(int);
     // A rail account row was clicked: collapse or expand its section.
     callback toggle-account(int);
     // A rail folder row was clicked: open or close it.
@@ -1259,6 +1260,7 @@ export component AppWindow inherits Window {
                 // The account's profile, for that account (the popup and
                 // presence act on it): opened, or closed when open on it.
                 toggle-account(i) => { root.toggle-account(i); }
+                forget-sign-in(i) => { root.forget-sign-in(i); }
                 toggle-folder(i) => { root.toggle-folder(i); }
                 move-server(i, d) => { root.move-server(i, d); }
                 edit-folder(i) => { root.edit-folder(i); }

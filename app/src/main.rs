@@ -792,6 +792,11 @@ fn connect_callbacks(ui: &AppWindow) {
             sh.toggle_folder(ui, row);
         }
     });
+    callback!(ui.on_forget_sign_in(row) => |sh, ui| {
+        if let Ok(row) = usize::try_from(row) {
+            sh.forget_sign_in(ui, row);
+        }
+    });
     callback!(ui.on_open_account(row) => |sh, ui| {
         if let Ok(row) = usize::try_from(row) {
             sh.open_account(ui, row);
